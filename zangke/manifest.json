@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "上上签",
+  "short_name": "上上签",
+  "version": "0.14.5",
+  "version_name": "0.14.5",
+  "description": "上上签 · 网页收藏抽屉：AES-256 加密、自动缩略图、智能标签、自定义标签、分组整理、NAS 目录同步，支持无痕模式。",
+  "minimum_chrome_version": "116",
+  "incognito": "split",
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "scripting",
+    "storage",
+    "unlimitedStorage",
+    "alarms",
+    "system.display",
+    "bookmarks"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "上上签 · 收藏当前页面",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/icon128.png", "icons/tip-alipay.png"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

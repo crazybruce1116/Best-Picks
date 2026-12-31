@@ -1,0 +1,46 @@
+/* 右侧提示面板：与抽屉同侧、同色系（暖白底 · 深祖母绿 · 香槟金），文案精简 */
+.fallback-body {
+  min-height: 100vh;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 0;
+  background:
+    radial-gradient(520px 260px at 88% -8%, rgba(201, 168, 108, .2), transparent 70%),
+    radial-gradient(380px 240px at -12% 102%, rgba(24, 74, 60, .08), transparent 70%),
+    #F8F6F0;
+}
+.fallback-card {
+  width: 100%;
+  max-width: 440px;
+  min-height: 100vh;
+  border-radius: 20px 0 0 20px;
+  padding: 22px 24px;
+  background: linear-gradient(180deg, #FFFDF9, #F8F4EB);
+  border-left: 1px solid rgba(201, 168, 108, .55);
+  box-shadow: -24px 0 60px rgba(24, 74, 60, .14);
+}
+.fallback-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  margin: 26px 0 14px;
+  color: #184A3C;
+  background: rgba(201, 168, 108, .18);
+  border: 1px solid rgba(201, 168, 108, .55);
+}
+.fallback-icon svg { width: 22px; height: 22px; }
+.fallback-card h1 { font-size: 18px; margin: 0 0 8px; color: #113629; letter-spacing: -.01em; }
+.fallback-card p { margin: 0 0 16px; color: #4E6759; font-size: 12.5px; line-height: 1.7; }
+.fallback-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.fallback-actions .btn { flex: 1 1 120px; height: 38px; }
+.fb-save {
+  margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(24, 74, 60, .14);
+  display: flex; flex-direction: column; gap: 9px;
+}
+.fb-save[hidden] { display: none; }
+.fb-save-url { font-size: 11px; color: #7A5F2A; word-break: break-all; }
+.fb-save .input { width: 100%; }
+.fb-save-msg { font-size: 11.5px; color: #2F6B4F; min-height: 16px; }

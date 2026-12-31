@@ -1,0 +1,56 @@
+name: 🐞 反馈 Bug / 问题
+description: 使用中遇到异常、界面错位或功能不符合预期
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索是否已有相同 Issue。
+        如果是安全或隐私漏洞，请不要在这里公开，改走 SECURITY.md 中的私下渠道。
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？你期望发生什么？
+      placeholder: 例如：点击「打赏」→ 选择档位后收款码没有出现……
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开任意网页，点击工具栏「上上签」图标
+        2. 点击……
+        3. 看到……
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 扩展版本
+      description: 设置页 →「关于」→ 当前版本（如 0.14.0）
+      placeholder: "0.14.0"
+    validations:
+      required: true
+  - type: input
+    id: chrome
+    attributes:
+      label: 浏览器与版本
+      placeholder: "Chrome 131 / macOS 15"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图 / 补充信息
+      description: 可拖拽上传截图；如涉及控制台报错（chrome://extensions → 检查视图）请一并贴上
+      render: markdown
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 Issue，没有重复
+          required: true

@@ -1,0 +1,25 @@
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# 依赖与构建产物
+node_modules/
+dist/
+*.zip
+
+# 测试临时扩展副本与失败截图
+tests/.tmp-ext/
+tests/.tmp-ext-incog/
+tests/.tmp-*/
+
+# 扩展打包产物与签名私钥（禁止入库）
+*.crx
+*.pem
+
+# 本地工作区/设计稿产物
+.workbuddy-ai/
+*.miora
+assets/screenshots/_failure-*

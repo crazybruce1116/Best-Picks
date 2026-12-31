@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>上上签 · 无法打开抽屉</title>
+  <link rel="stylesheet" href="options.css">
+  <link rel="stylesheet" href="fallback.css">
+</head>
+<body class="fallback-body">
+  <main class="fallback-card">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <img src="icons/icon128.png" alt="上上签" draggable="false">
+      </div>
+      <div>
+        <div class="brand-name">上上签 <span class="ver">0.14.5</span></div>
+        <div class="brand-sub">网页收藏抽屉</div>
+      </div>
+    </div>
+    <div class="fallback-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+    </div>
+    <h1 id="fbTitle">网页尚未加载完成</h1>
+    <p id="fbDesc">请等页面加载完成后再点击收藏。</p>
+    <div class="fallback-actions" id="fbActions"></div>
+    <div class="fb-save" id="fbSave" hidden>
+      <div class="fb-save-url" id="fbSaveUrl"></div>
+      <input id="fbSaveTitle" class="input" type="text" placeholder="收藏标题">
+      <select id="fbSaveGroup" class="input"></select>
+      <button id="fbSaveBtn" class="btn btn-primary" type="button">收藏此链接</button>
+      <div class="fb-save-msg" id="fbSaveMsg"></div>
+    </div>
+  </main>
+  <script src="fallback.js"></script>
+</body>
+</html>

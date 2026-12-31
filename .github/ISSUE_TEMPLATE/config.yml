@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔐 安全 / 隐私漏洞报告
+    url: https://github.com/__GH_USER__/shangshangqian/security/advisories/new
+    about: 请勿公开提交安全或隐私漏洞，使用 GitHub 私密漏洞报告。
+  - name: 📖 使用说明与功能介绍
+    url: https://github.com/__GH_USER__/shangshangqian#readme
+    about: 安装、使用与常见问题，先看看 README 与设置页「功能介绍」。

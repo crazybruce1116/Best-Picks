@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>上上签 · 设置</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <img src="icons/icon128.png" alt="上上签" draggable="false">
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">上上签 <span class="ver">0.14.5</span></div>
+          <div class="brand-sub">网页收藏抽屉</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="设置导航">
+        <button class="nav-item is-active" data-section="overview" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          概览
+        </button>
+        <button class="nav-item" data-section="guide" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          功能介绍
+        </button>
+        <button class="nav-item" data-section="groups" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          分组
+        </button>
+        <button class="nav-item" data-section="tags" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+          标签
+        </button>
+        <button class="nav-item" data-section="security" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+          加密与自动锁定
+        </button>
+        <button class="nav-item" data-section="storage" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          存储与同步
+        </button>
+        <button class="nav-item" data-section="data" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
+          导入导出
+        </button>
+        <button class="nav-item" data-section="about" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+          关于
+        </button>
+      </nav>
+
+      <div class="side-foot">
+        本地优先 · 数据自持<br>
+        数据只保存在这台电脑与你的 NAS
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div class="topbar-kicker">设置</div>
+          <div class="topbar-title" id="topTitle">概览</div>
+        </div>
+        <div class="topbar-actions">
+          <span id="topIncogBadge" class="badge badge-ink" hidden><span class="badge-dot"></span>无痕模式</span>
+          <span id="topLockBadge" class="badge">—</span>
+          <button id="topLockBtn" class="btn btn-ghost btn-sm" type="button" hidden>立即锁定</button>
+        </div>
+      </header>
+
+      <div id="incogBanner" class="incog-banner" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>
+        <div>
+          <b>当前是无痕模式实例</b>
+          <span>收藏、分组、加密分组与设置都独立于普通窗口，只保存在内存中；关闭无痕窗口（或退出浏览器）后自动清除，也不会写入普通收藏或 NAS 同步。</span>
+        </div>
+      </div>
+
+      <div id="content">
+        <!-- 概览 -->
+        <section class="panel is-active" data-panel="overview">
+          <div class="page-head">
+            <h1>概览</h1>
+            <p>上上签是一个本地优先的网页收藏抽屉：点击工具栏图标即可收藏当前页面，自动抓取 16:9 缩略图并按网址与标题生成分类标签；敏感内容可放进加密分组。</p>
+          </div>
+
+          <div class="stat-grid">
+            <div class="stat"><div class="stat-label">全部收藏</div><div class="stat-value" id="statTotal">—</div><div class="stat-sub" id="statTotalSub">—</div></div>
+            <div class="stat"><div class="stat-label">加密条目</div><div class="stat-value" id="statSecret">—</div><div class="stat-sub" id="statSecretSub">AES-256-GCM</div></div>
+            <div class="stat"><div class="stat-label">分组</div><div class="stat-value" id="statGroups">—</div><div class="stat-sub">组内按标签整理</div></div>
+            <div class="stat"><div class="stat-label">本地占用</div><div class="stat-value" id="statBytes">—</div><div class="stat-sub">缩略图与密文估算</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>当前状态</h2></div>
+            <div class="kv-list" id="overviewStatus"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>如何使用</h2></div>
+            <ol class="steps">
+              <li><span class="step-n">1</span><div><b>打开任意网页，点击工具栏上的「上上签」图标</b><p>抽屉从右侧滑出，同时预抓取当前页面的 16:9 缩略图，并给出自动标签建议（如 bilibili 网址统一归入 bilibili 标签）。</p></div></li>
+              <li><span class="step-n">2</span><div><b>点「收藏」或按 Enter</b><p>普通收藏以明文保存在本地 IndexedDB；卡片视图大图在上、标题在下，列表视图小缩略图在左、内容在右，可在抽屉顶部切换。</p></div></li>
+              <li><span class="step-n">3</span><div><b>敏感页面点「加密收藏」</b><p>首次使用会要求设置主密码，收藏自动归入加密分组「私密」（也可在分组中自行开启加密）。组内所有页面的标题、网址、标签、缩略图均以 AES-256-GCM 密文保存；5 分钟无操作自动锁定。</p></div></li>
+              <li><span class="step-n">4</span><div><b>可选：在「存储与同步」里指定 NAS 目录</b><p>本地始终保留一份完整数据；外部目录作为共享副本，由固定（pinned）的「同步守护」标签页自动写入与拉取。</p></div></li>
+            </ol>
+          </div>
+        </section>
+
+        <!-- 功能介绍 -->
+        <section class="panel" data-panel="guide">
+          <div class="page-head">
+            <h1>功能介绍</h1>
+            <p>几分钟了解上上签的全部功能：从收藏第一条网页，到加密敏感内容、多设备同步与备份迁移。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>① 收藏网页</h2></div>
+            <ol class="steps">
+              <li><span class="step-n">1</span><div><b>打开任意网页，点击工具栏上的「上上签」图标</b><p>抽屉从屏幕右侧滑出，自动抓取当前页面的 16:9 缩略图，并根据网址与标题给出标签建议。</p></div></li>
+              <li><span class="step-n">2</span><div><b>选分组，点「收藏」或按 Enter</b><p>收藏立即保存在本机；不选分组时存入默认分组。新网站会按主域名自动建组（如 github.com → GitHub）。</p></div></li>
+              <li><span class="step-n">3</span><div><b>在抽屉里查找与管理</b><p>顶部搜索框可按标题、网址或标签即时筛选；卡片 / 列表两种视图可切换；每张卡片可打开、编辑（改标题、标签、分组）或删除。</p></div></li>
+            </ol>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>② 分组与标签</h2></div>
+            <ol class="steps">
+              <li><span class="step-n">1</span><div><b>分组：拖动排序，默认身份跟随第一位</b><p>抽屉侧栏的分组列表可直接拖动调整顺序；排在最前的分组即默认分组。「分组」页也可新建、改名、上移 / 下移。</p></div></li>
+              <li><span class="step-n">2</span><div><b>标签：自动建议 + 自定义</b><p>每条收藏可带多个标签；「标签」页可创建自定义标签并归入分类（如「影视」），还能给标签配缩略图，抽屉顶部即可一键筛选。</p></div></li>
+            </ol>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>③ 加密分组（保护敏感收藏）</h2></div>
+            <ol class="steps">
+              <li><span class="step-n">1</span><div><b>点「加密收藏」，首次使用先设主密码</b><p>组内所有页面的标题、网址、标签、缩略图均以 AES-256-GCM 密文保存在本机；主密码只在本地派生密钥，不会被保存或上传。</p></div></li>
+              <li><span class="step-n">2</span><div><b>锁定时彻底隐藏</b><p>未解锁时，侧栏、内容区与搜索都看不到任何加密内容；点抽屉顶部的锁状态胶囊、输入主密码即可解锁。5 分钟无操作自动重新锁定（时长可调）。</p></div></li>
+              <li><span class="step-n">3</span><div><b>创建恢复码，忘记密码不用慌</b><p>在「加密与自动锁定 → 找回密码」创建离线恢复码并妥善保存；忘记主密码时凭恢复码重置。请把恢复码和主密码分开保管。</p></div></li>
+            </ol>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>④ 多设备同步（NAS / 共享文件夹）</h2></div>
+            <ol class="steps">
+              <li><span class="step-n">1</span><div><b>在「存储与同步」选择 NAS 挂载目录</b><p>本地始终保留完整数据；外部目录作为共享副本，多台电脑都指向同一目录即可互相同步。</p></div></li>
+              <li><span class="step-n">2</span><div><b>保持「同步守护」标签页固定</b><p>Chrome 限制扩展后台写磁盘，自动同步由这个固定标签页执行；关闭它只会暂停同步，本地数据不受影响。</p></div></li>
+            </ol>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>⑤ 导入导出与备份</h2></div>
+            <div class="kv-list">
+              <div class="kv"><span class="kv-k">JSON 导出 / 导入</span><span class="kv-v">一键导出全部数据（普通条目明文、加密条目仅密文），可在另一台设备合并导入，适合备份与迁移</span></div>
+              <div class="kv"><span class="kv-k">浏览器书签互通</span><span class="kv-v">把收藏导出到浏览器收藏夹，或把已有书签按文件夹层级还原成分组，双向同步</span></div>
+              <div class="kv"><span class="kv-k">批量导入链接</span><span class="kv-v">粘贴一批网址或选择 txt / csv / rtf 文件，按网站自动归类导入，已收藏的自动跳过</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>⑥ 无痕模式</h2></div>
+            <div class="note">在 chrome://extensions → 上上签 → 详情中打开「在无痕模式下启用」后，无痕窗口里可以独立使用：收藏、分组、加密设置都与普通窗口隔离，只存内存，关闭无痕窗口即清除，不会写入普通收藏或 NAS。</div>
+          </div>
+        </section>
+
+        <!-- 分组 -->
+        <section class="panel" data-panel="groups">
+          <div class="page-head">
+            <h1>分组</h1>
+            <p>收藏可保存到不同分组；抽屉内每个分组的最上方按标签整理，同一标签的收藏集中在一个分区（例如 bilibili 的网址统一归到 bilibili 标签）。加密属性属于分组：把分组设为「加密分组」后，组内所有页面自动加密；删除分组不会删除收藏，组内条目会移动到默认分组。抽屉左侧的分组列表可拖动排序；默认分组被删除时，最早创建的普通分组会自动成为新的默认分组。</p>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2>新建分组</h2>
+              <button class="btn btn-danger-ghost btn-sm" id="deleteAllGroupsBtn" type="button" title="删除除默认分组外的所有分组，收藏会移动到默认分组">一键删除所有分组</button>
+            </div>
+            <form id="groupForm" class="inline-form">
+              <input id="groupName" class="input" type="text" maxlength="20" placeholder="分组名称（1–20 个字符）" autocomplete="off">
+              <label class="check-inline"><input id="groupEnc" type="checkbox">加密分组</label>
+              <button class="btn btn-primary" type="submit">＋ 新建分组</button>
+            </form>
+            <div id="groupList" class="group-list"></div>
+            <div class="note">点击分组行即可展开该分组的收藏条目，逐条编辑标题 / 描述 / 标签 / 所属分组或删除；加密分组在未解锁时整体隐藏，全局解锁后才显示，展开后可查看与编辑。</div>
+          </div>
+        </section>
+
+        <!-- 标签 -->
+        <section class="panel" data-panel="tags">
+          <div class="page-head">
+            <h1>自定义标签</h1>
+            <p>给收藏打上有意义的标签（例如「复仇者联盟」），抽屉顶部即可按标签一键筛选。标签可归入分类管理，并可添加缩略图：支持本地上传、图片链接与粘贴图片地址，全部自动裁切为小尺寸压缩保存在本地，不占多少磁盘空间。</p>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>标签分类</h2><span id="tagCatBadge" class="badge">—</span></div>
+            <form id="tagCatForm" class="inline-form">
+              <input id="tagCatName" class="input" type="text" maxlength="16" placeholder="分类名称（1–16 个字符），如：影视、工具" autocomplete="off">
+              <button class="btn btn-primary" type="submit">＋ 新建分类</button>
+            </form>
+            <div id="tagCatList" class="group-list"></div>
+            <div class="note">分类只用于在管理界面里归组标签；删除分类不会删除标签，其下标签会变为「未分类」。</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>自定义标签</h2><span id="tagBadge" class="badge">—</span></div>
+            <form id="tagForm" class="inline-form">
+              <input id="tagName" class="input" type="text" maxlength="24" placeholder="标签名称（1–24 个字符），如：复仇者联盟" autocomplete="off">
+              <select id="tagCategory" class="select" aria-label="所属分类"></select>
+              <button class="btn btn-primary" type="submit">＋ 新建标签</button>
+            </form>
+            <div id="tagList" class="tag-list"></div>
+            <div class="note">标签通过名称与收藏关联：在抽屉里编辑收藏时，点选标签即可添加/移除。重命名或删除标签会同步更新所有用到它的收藏。</div>
+          </div>
+        </section>
+
+        <!-- 加密 -->
+        <section class="panel" data-panel="security">
+          <div class="page-head">
+            <h1>加密与自动锁定</h1>
+            <p>加密属性属于分组：把某个分组设为加密分组后，组内所有页面均以 AES-256-GCM 密文保存，与普通分组完全隔离；锁定时不可见也不参与搜索，5 分钟无操作自动锁定。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>加密状态</h2><span id="secStatusBadge" class="badge">—</span></div>
+            <div class="kv-list" id="secStatus"></div>
+            <div class="actions" id="secActions"></div>
+          </div>
+
+          <div class="card" id="setupCard">
+            <div class="card-head"><h2>设置主密码</h2></div>
+            <p class="muted">主密码仅用于在本地派生 AES-256 密钥（PBKDF2-SHA256 · 600,000 次迭代）。密码本身不会被保存或上传；忘记主密码后，可用「找回密码」中的恢复码重置（创建恢复码需先解锁）。</p>
+            <form id="setupForm" class="form-grid" autocomplete="off">
+              <label class="field"><span>主密码</span><input id="setupPw1" class="input" type="password" autocomplete="new-password" placeholder="至少 8 位"></label>
+              <div class="strength" id="setupStrength" data-score="0"><i></i><i></i><i></i><i></i></div>
+              <label class="field"><span>确认主密码</span><input id="setupPw2" class="input" type="password" autocomplete="new-password" placeholder="再输入一次"></label>
+              <div class="error" id="setupError"></div>
+              <div class="form-actions"><button id="setupBtn" class="btn btn-amber" type="submit">启用加密</button></div>
+            </form>
+          </div>
+
+          <div class="card" id="changeCard" hidden>
+            <div class="card-head"><h2>修改主密码</h2></div>
+            <p class="muted">修改后会用新密钥重新加密全部加密条目；如果任一条目无法解密，修改会整体中止，原密码保持不变。</p>
+            <form id="changeForm" class="form-grid" autocomplete="off">
+              <label class="field"><span>当前密码</span><input id="oldPw" class="input" type="password" autocomplete="current-password" placeholder="当前主密码"></label>
+              <label class="field"><span>新密码</span><input id="newPw" class="input" type="password" autocomplete="new-password" placeholder="至少 8 位"></label>
+              <label class="field"><span>确认新密码</span><input id="newPw2" class="input" type="password" autocomplete="new-password" placeholder="再输入一次"></label>
+              <label class="field" id="changeRecField" hidden><span>恢复码（可选）</span><input id="changeRecCode" class="input" type="text" maxlength="60" placeholder="提供则恢复码继续有效，留空则旧恢复码作废" autocomplete="off"></label>
+              <div class="strength" id="changeStrength" data-score="0"><i></i><i></i><i></i><i></i></div>
+              <div class="error" id="changeError"></div>
+              <div class="form-actions"><button id="changeBtn" class="btn btn-primary" type="submit">修改主密码</button></div>
+            </form>
+          </div>
+
+          <div class="card" id="recoveryCard" hidden>
+            <div class="card-head"><h2>找回密码</h2><span id="recoveryBadge" class="badge">—</span></div>
+            <p class="muted">恢复码是离线凭据：创建时用恢复码派生的密钥把当前主密钥 AES-256-GCM 包裹后<strong>仅以密文</strong>存在本地，恢复码本身不存明文、不上传。忘记主密码时凭恢复码重置；<strong>任何拿到恢复码的人都能重置主密码</strong>，请像保管密码一样妥善保管。修改主密码时如未提供恢复码，旧恢复码会自动作废。</p>
+            <div class="kv-list" id="recoveryInfo"></div>
+            <label class="field"><span>绑定邮箱 / 手机号（可选，仅本地识别用）</span><input id="recoveryContact" class="input" type="text" maxlength="64" placeholder="如 me@example.com 或 13800000000" autocomplete="off"></label>
+            <div class="form-actions">
+              <button id="recoveryCreateBtn" class="btn btn-amber" type="button">创建恢复码</button>
+              <button id="recoveryResetBtn" class="btn btn-ghost" type="button">忘记密码…</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>自动锁定</h2></div>
+            <div class="setting-row">
+              <div>
+                <b>无操作自动锁定</b>
+                <p class="muted">在抽屉内移动鼠标、输入或收藏都会重置计时；到点后立即清除会话密钥，所有加密内容重新变为锁定占位。</p>
+              </div>
+              <select id="autoLockSel" class="select" aria-label="自动锁定时间">
+                <option value="1">1 分钟</option>
+                <option value="3">3 分钟</option>
+                <option value="5">5 分钟（默认）</option>
+                <option value="10">10 分钟</option>
+                <option value="15">15 分钟</option>
+                <option value="30">30 分钟</option>
+                <option value="60">60 分钟</option>
+              </select>
+            </div>
+            <div class="note">会话密钥只保存在 chrome.storage.session（浏览器进程内存，不落盘），关闭浏览器后自动失效。扩展后台被回收后，只要仍在锁定计时内，密钥会从会话存储恢复；超过计时立即锁定。</div>
+          </div>
+        </section>
+
+        <!-- 存储与同步 -->
+        <section class="panel" data-panel="storage">
+          <div class="page-head">
+            <h1>存储与同步</h1>
+            <p>本地始终保留一份完整数据；可额外指定 NAS 挂载目录（或任意共享文件夹）作为共享副本。离开局域网时抽屉直接读取本地数据，不受 NAS 离线影响。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>本地存储（始终保留）</h2><span class="badge badge-green"><span class="badge-dot"></span>IndexedDB</span></div>
+            <div class="kv-list" id="localInfo"></div>
+            <div class="note">收藏数据与缩略图保存在浏览器扩展的本地存储中，不依赖网络；即使外部目录不可用，抽屉仍可正常收藏、搜索与查看。</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>外部存储目录（NAS / 共享文件夹）</h2><span id="dirBadge" class="badge">未配置</span></div>
+            <div class="kv-list" id="dirInfo"></div>
+            <div class="actions">
+              <button id="pickDirBtn" class="btn btn-primary" type="button">选择目录…</button>
+              <button id="reauthBtn" class="btn btn-amber" type="button" hidden>重新授权</button>
+              <button id="syncNowBtn" class="btn btn-ghost" type="button">立即同步（拉取 + 写入）</button>
+              <button id="pullNowBtn" class="btn btn-ghost" type="button">仅从目录拉取</button>
+              <button id="forgetDirBtn" class="btn btn-danger-ghost" type="button">移除目录配置</button>
+            </div>
+            <label class="check-row">
+              <input type="checkbox" id="autoSyncChk">
+              <span><b>自动同步</b>：收藏变化后自动写入目录，并轮询拉取其他设备的更新（需要“同步守护”标签页保持打开）</span>
+            </label>
+            <div class="actions">
+              <button id="ensureSyncTabBtn" class="btn btn-ghost" type="button">打开同步守护标签页</button>
+              <button id="closeSyncTabBtn" class="btn btn-ghost" type="button">关闭同步守护</button>
+            </div>
+            <div class="note">
+              <b>为什么需要“同步守护”标签页？</b><br>
+              Chrome 扩展无法在后台静默写入任意磁盘路径。写入外部目录需要你通过文件选择器授权的目录句柄，并由一个扩展页面执行。因此自动同步依赖一个固定（pinned）的“同步守护”标签页：它收到收藏变化后写入 <code>zangke.json</code> 与 <code>thumbs/</code>，并定时检查其他设备写入的更新。关闭它只会暂停自动同步——本地数据不受影响，“待同步”状态会保留，下次打开设置页或同步守护时继续。
+            </div>
+            <div class="sync-log" id="syncLog"></div>
+          </div>
+        </section>
+
+        <!-- 导入导出 -->
+        <section class="panel" data-panel="data">
+          <div class="page-head">
+            <h1>导入导出</h1>
+            <p>导出为单个 JSON 文件：普通内容为明文，加密内容仅为密文；可用于备份或迁移到另一台设备。</p>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>导出</h2></div>
+            <p class="muted">导出文件包含普通条目的标题、网址、描述、标签、缩略图，加密条目的 AES-GCM 密文，以及主密码校验配置（salt / 迭代次数 / verifier）。请像保管密码一样妥善保管导出文件。</p>
+            <div class="actions"><button id="exportBtn" class="btn btn-primary" type="button">导出全部数据（JSON）</button></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>导入合并</h2></div>
+            <p class="muted">按 id 与规范化网址合并，较新的条目覆盖较旧的条目；不会删除本地已有收藏。加密条目需要与导出设备使用同一主密码；如果本地尚未设置主密码，会采用导入文件中的主密码配置，之后用原密码即可解锁。</p>
+            <div class="actions">
+              <input id="importFile" type="file" accept=".json,application/json" hidden>
+              <button id="importBtn" class="btn btn-ghost" type="button">选择 JSON 文件并合并…</button>
+            </div>
+            <div id="importResult" class="note" hidden></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>浏览器收藏夹（书签）双向同步</h2><span id="bmBadge" class="badge">—</span></div>
+            <p class="muted">与浏览器自带的书签管理器互通：<b>导出</b>把收藏写入「其他收藏夹 → 上上签」文件夹（分组变成子文件夹，只保留页面标题与网址，不含缩略图；加密条目不导出）；<b>导入</b>把浏览器书签按文件夹层级还原成分组，导入后后台自动补全页面标题、缩略图与标签。插件还没有收藏时导入会直接填入；已有收藏时可选择替换或合并。</p>
+            <div class="actions">
+              <button id="bmExportMergeBtn" class="btn btn-ghost" type="button">导出到浏览器收藏夹（合并）</button>
+              <button id="bmExportReplaceBtn" class="btn btn-amber" type="button">导出到浏览器收藏夹（替换）</button>
+            </div>
+            <div class="actions">
+              <button id="bmImportBtn" class="btn btn-primary" type="button">从浏览器收藏夹导入…</button>
+            </div>
+            <div id="bmResult" class="note" hidden></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>批量导入链接（粘贴 / txt / csv / rtf）</h2></div>
+            <p class="muted">直接粘贴一批网址（每行一个，支持「标题,网址」「标题 网址」与一行多个网址），或选择 txt / csv / rtf 文件，然后选择导入到哪个分组：<b>按网站地址自动归类</b>（已知站点用固定名称，如 GitHub、bilibili，其余用主域名）、<b>导入到现有分组</b>（加密分组需先解锁，且不能作为目标）或<b>导入到新建分组</b>（同名普通分组会直接复用）。导入后自动补全标题、缩略图与标签，已收藏过的网址会自动跳过。</p>
+            <textarea id="linkPaste" class="input link-paste" rows="6" spellcheck="false" placeholder="https://github.com/example/repo&#10;AI 教程 https://sspai.com/post/xxx&#10;名称,https://example.com/page"></textarea>
+            <div class="actions">
+              <button id="linkImportBtn" class="btn btn-primary" type="button">导入粘贴的链接</button>
+              <input id="linkFile" type="file" accept=".txt,.csv,.rtf,text/plain,text/csv,text/rtf,application/rtf" hidden>
+              <button id="linkFileBtn" class="btn btn-ghost" type="button">选择 txt / csv / rtf 文件…</button>
+            </div>
+            <div id="linkResult" class="note" hidden></div>
+          </div>
+          <div class="card" id="remoteFetchCard">
+            <div class="card-head"><h2>联网补全（可选）</h2><span id="remoteFetchBadge" class="badge">未开启</span></div>
+            <p class="muted">导入书签 / 链接后自动抓取网页标题、描述与封面图，标签缩略图也支持粘贴图片链接。这需要访问所收藏的网站；为避免浏览器跨域拦截报错，<b>默认不开启</b>，点击下方按钮授权后才会联网抓取（可随时关闭）。不开启时导入的书签保留原书签标题与占位缩略图，不影响收藏与加密。</p>
+            <div class="actions"><button id="remoteFetchToggle" class="btn btn-primary" type="button">授权并开启联网补全</button></div>
+          </div>
+        </section>
+
+        <!-- 关于 -->
+        <section class="panel" data-panel="about">
+          <div class="page-head">
+            <h1>关于上上签</h1>
+            <p>上上签 0.14.5 · 一个只在你自己的浏览器与 NAS 之间流转的网页收藏抽屉。</p>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>设计原则</h2></div>
+            <div class="kv-list">
+              <div class="kv"><span class="kv-k">本地优先</span><span class="kv-v">数据默认保存在扩展本地 IndexedDB，不接入任何云端服务；联网补全（抓封面 / 书签补全）为可选权限，默认关闭，仅在用户主动授权后向所收藏网址发一次临时请求</span></div>
+              <div class="kv"><span class="kv-k">最小权限</span><span class="kv-v">仅申请 activeTab / tabs / scripting / storage / unlimitedStorage / alarms / system.display / bookmarks；不默认申请“读取所有网站数据”，联网补全需在设置页主动授权（可选权限，可随时关闭）</span></div>
+              <div class="kv"><span class="kv-k">加密隔离</span><span class="kv-v">加密分组与普通分组分开存储与展示；密文使用 AES-256-GCM，每条独立随机 IV</span></div>
+              <div class="kv"><span class="kv-k">可迁移</span><span class="kv-v">标准 JSON 导出；NAS 目录使用 zangke.json + thumbs/ 的开放结构</span></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>无痕模式</h2></div>
+            <div class="kv-list" id="incogInfo">
+              <div class="kv"><span class="kv-k">当前实例</span><span class="kv-v" id="incogMode">—</span></div>
+              <div class="kv"><span class="kv-k">无痕权限</span><span class="kv-v" id="incogAllowed">—</span></div>
+              <div class="kv"><span class="kv-k">数据隔离</span><span class="kv-v">无痕实例拥有独立的 IndexedDB 与设置（仅存内存），关闭无痕窗口后自动清除，不写入普通收藏与 NAS 同步</span></div>
+              <div class="kv"><span class="kv-k">加密分组</span><span class="kv-v">无痕实例的加密分组与主密码配置独立，与普通窗口互不影响</span></div>
+              <div class="kv"><span class="kv-k">如何开启</span><span class="kv-v">chrome://extensions → 上上签 → 详情 → 打开“在无痕模式下启用”；之后在无痕窗口点击工具栏图标即可使用</span></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>已知边界（0.13.1）</h2></div>
+            <div class="kv-list">
+              <div class="kv"><span class="kv-k">浏览器内置页</span><span class="kv-v">chrome://、扩展商店等页面无法注入抽屉，点击图标会弹出提示窗口</span></div>
+              <div class="kv"><span class="kv-k">外部目录写入</span><span class="kv-v">受 Chrome File System Access 限制，自动同步需要“同步守护”标签页保持打开</span></div>
+              <div class="kv"><span class="kv-k">元数据</span><span class="kv-v">加密条目的分组归属、创建/更新时间与“是否为加密条目”为明文元数据；标题、网址、描述、标签、缩略图全部加密</span></div>
+              <div class="kv"><span class="kv-k">截图</span><span class="kv-v">缩略图来自当前可见视口的 16:9 裁剪（顶部对齐），不渲染整页长图</span></div>
+              <div class="kv"><span class="kv-k">主密码</span><span class="kv-v">忘记后可用恢复码重置（「加密与自动锁定 → 找回密码」，0.13.1 起）；恢复码与主密码请分别妥善保管</span></div>
+              <div class="kv"><span class="kv-k">无痕会话</span><span class="kv-v">无痕模式下的收藏随无痕窗口关闭而清除；需要长期保留的内容请在普通窗口收藏</span></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>版本</h2></div>
+            <div class="kv-list">
+              <div class="kv"><span class="kv-k">当前版本</span><span class="kv-v">0.14.5（MIT 开源 · 加密分组未解锁时整体隐藏、解锁后显示 · 锁图标普通分组灰色 / 加密分组红色 · 联网补全改为可选权限，默认不抓取以消除跨域报错）</span></div>
+              <div class="kv"><span class="kv-k">数据格式</span><span class="kv-v">上上签 schema 1</span></div>
+            </div>
+          </div>
+          <div class="card" id="feedbackCard">
+            <div class="card-head"><h2>反馈与建议</h2></div>
+            <div class="kv-list">
+              <div class="kv"><span class="kv-k">提意见</span><span class="kv-v">遇到 Bug、有功能建议或使用疑问，欢迎到 GitHub Issues 留言；提 Issue 前请先搜索是否已有相同问题。</span></div>
+              <div class="kv"><span class="kv-k">开源仓库</span><span class="kv-v"><a class="link" href="https://github.com/__GH_USER__/shangshangqian" target="_blank" rel="noopener">github.com/__GH_USER__/shangshangqian</a></span></div>
+              <div class="kv"><span class="kv-k">安全 / 隐私问题</span><span class="kv-v">请勿公开提交，改走仓库 Security → Report a vulnerability 私下报告。</span></div>
+            </div>
+            <div class="actions">
+              <a class="btn btn-primary" id="ghIssueBtn" href="https://github.com/__GH_USER__/shangshangqian/issues/new/choose" target="_blank" rel="noopener">在 GitHub 提 Issue</a>
+              <a class="btn btn-ghost" id="ghRepoBtn" href="https://github.com/__GH_USER__/shangshangqian" target="_blank" rel="noopener">打开 GitHub 仓库</a>
+              <a class="btn btn-ghost" id="privacyLinkBtn" href="https://github.com/__GH_USER__/shangshangqian/blob/main/PRIVACY.md" target="_blank" rel="noopener">隐私政策</a>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>开发者与版权</h2></div>
+            <div class="kv-list">
+              <div class="kv"><span class="kv-k">开发者</span><span class="kv-v">CrazyDev</span></div>
+              <div class="kv"><span class="kv-k">开源协议</span><span class="kv-v">MIT License（开源）。© 2026 CrazyDev，保留版权与许可声明的前提下，任何人可自由使用、修改、分发本软件（含商业用途）。</span></div>
+              <div class="kv"><span class="kv-k">许可全文</span><span class="kv-v"><a class="link" href="https://github.com/__GH_USER__/shangshangqian/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE（MIT）</a></span></div>
+              <div class="kv"><span class="kv-k">免责声明</span><span class="kv-v">软件按「现状」提供，不附带任何明示或暗示的担保；因使用本软件产生的任何直接或间接损失，开发者不承担责任。</span></div>
+              <div class="kv"><span class="kv-k">数据归属</span><span class="kv-v">你收藏的全部内容归你所有，仅保存在你的浏览器与你自己指定的存储位置；开发者不接触、不收集、不上传任何用户数据。</span></div>
+              <div class="kv"><span class="kv-k">隐私政策</span><span class="kv-v"><a class="link" href="https://github.com/__GH_USER__/shangshangqian/blob/main/PRIVACY.md" target="_blank" rel="noopener">PRIVACY.md</a> · 不收集任何用户数据，无开发者服务器</span></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 同步守护（options.html?sync=1） -->
+  <div id="syncApp" class="sync-app" hidden>
+    <div class="sync-card">
+      <div class="sync-head">
+        <div class="brand">
+          <div class="logo" aria-hidden="true">
+            <img src="icons/icon128.png" alt="上上签" draggable="false">
+          </div>
+          <div class="brand-text">
+            <div class="brand-name">上上签 <span class="ver">同步守护</span></div>
+            <div class="brand-sub">保持此标签页固定即可自动同步</div>
+          </div>
+        </div>
+        <span id="syncModeBadge" class="badge">—</span>
+      </div>
+      <h1>NAS 自动同步</h1>
+      <p class="muted" id="syncModeDesc">此标签页保持打开时，上上签会在收藏变化后自动写入外部目录，并定时拉取其他设备的更新。</p>
+      <div class="kv-list" id="syncModeInfo"></div>
+      <div class="actions">
+        <button id="syncModeNowBtn" class="btn btn-primary" type="button">立即同步</button>
+        <button id="syncModeReauthBtn" class="btn btn-amber" type="button" hidden>重新授权</button>
+        <button id="syncModeOpenBtn" class="btn btn-ghost" type="button">打开完整设置</button>
+      </div>
+      <div class="sync-log" id="syncModeLog"></div>
+      <div class="note">关闭此标签页只会暂停自动同步，本地数据始终保留；再次打开设置页或点击“打开同步守护标签页”即可恢复。</div>
+    </div>
+  </div>
+
+  <div id="dialogRoot"></div>
+  <div id="toastRoot" class="toast-root"></div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>
