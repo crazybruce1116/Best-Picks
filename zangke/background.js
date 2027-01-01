@@ -10,7 +10,8 @@ import * as db from './lib/db.js';
 import { suggestTags, knownTagForHost } from './lib/tags.js';
 import {
   normalizeUrl, hostnameOf, rootDomain, uid, blobToDataURL, clampText, cleanTags, isHttpUrl, sleep, hashHue, tagKey,
-  bytesToB64, b64ToBytes
+  bytesToB64, b64ToBytes, groupParentId, groupDescendantIds, compareManualItems,
+  flattenGroupTree, bookmarkFolderTree
 } from './lib/util.js';
 import * as zc from './lib/crypto.js';
 
@@ -303,9 +304,10 @@ async function unlockWithPassword(password) {
 async function ensureDefaultGroup() {
   const groups = await db.getAllGroups();
   if (!groups.some((g) => g.id === DEFAULT_GROUP_ID)) {
-    const minOrder = groups.reduce((m, g) => Math.min(m, g.order || 0), Infinity);
+    const roots = groups.filter((g) => !groupParentId(g));
+    const minOrder = roots.reduce((m, g) => Math.min(m, g.order || 0), Infinity);
     const order = Number.isFinite(minOrder) ? Math.min(0, minOrder - 1) : 0;
-    await db.putGroup({ id: DEFAULT_GROUP_ID, name: '默认分组', order, createdAt: Date.now(), encrypted: false });
+    await db.putGroup({ id: DEFAULT_GROUP_ID, name: '默认分组', parentId: null, order, createdAt: Date.now(), encrypted: false });
   }
 }
 
@@ -313,6 +315,82 @@ function sortGroups(groups) {
   return [...groups].sort((a, b) =>
     (a.order || 0) - (b.order || 0) || (a.createdAt || 0) - (b.createdAt || 0)
   );
+}
+
+// ---------------------------------------------------------------------------
+// 分组层级（0.15.0）
+// group.parentId 指向上级分组，null / 缺省 = 顶层；order 为同级排序键。
+// 规则：
+// - 默认分组（id === 'default'）必须是顶层分组，且始终是排在最前的普通（非加密）分组；
+// - 加密分组的下级只能是加密分组（加密属性沿子树生效，见 setGroupEncryption）；
+// - 同级排序只在同一 parentId 内比较，order 可重复地分配给不同父级。
+// ---------------------------------------------------------------------------
+function normalizeGroup(g) {
+  return { ...g, parentId: groupParentId(g) };
+}
+
+/**
+ * 规范顶层分组顺序与默认身份：
+ * - 顶层第一个分组必须是普通分组；若第一个是加密分组，把最靠前的普通分组提到最前；
+ * - 'default' 身份交给调整后最靠前的普通分组（通过 id 互换，返回 oldId→newId / newId→oldId 映射）。
+ * 会就地修改 roots 数组元素（返回重排/重编号后的新对象）。
+ */
+function normalizeRootIdentity(roots, now) {
+  const renames = new Map();
+  if (!roots.length) return renames;
+  // 顶层首位必须是普通分组
+  if (roots[0].encrypted) {
+    const plainIdx = roots.findIndex((g) => !g.encrypted);
+    if (plainIdx > 0) {
+      const [plain] = roots.splice(plainIdx, 1);
+      roots.unshift(plain);
+    }
+  }
+  const owner = !roots[0].encrypted ? roots[0] : null;
+  if (owner && owner.id !== DEFAULT_GROUP_ID) {
+    const defIdx = roots.findIndex((g) => g.id === DEFAULT_GROUP_ID);
+    if (defIdx >= 0) {
+      const oldOwnerId = owner.id;
+      const oldDef = roots[defIdx];
+      roots[0] = { ...owner, id: DEFAULT_GROUP_ID };
+      roots[defIdx] = { ...oldDef, id: oldOwnerId };
+      renames.set(oldOwnerId, DEFAULT_GROUP_ID);
+      renames.set(DEFAULT_GROUP_ID, oldOwnerId);
+    }
+  }
+  for (let i = 0; i < roots.length; i++) {
+    roots[i] = { ...roots[i], parentId: null, order: i + 1, updatedAt: now };
+  }
+  return renames;
+}
+
+/**
+ * 把分组 id 变更映射同步到下级分组的 parentId、条目 groupId 与设置；
+ * 返回最终应写入的全部分组数组（根分组 + 未受影响的其它分组）。
+ */
+async function finalizeGroupRenames(groups, rootsFinal, renames, now) {
+  const rootIds = new Set(rootsFinal.map((g) => g.id));
+  const nested = groups
+    .filter((g) => g.parentId && !rootIds.has(g.id))
+    .map((g) => {
+      const np = renames.get(g.parentId);
+      return np ? { ...g, parentId: np, updatedAt: now } : g;
+    });
+  if (renames.size) {
+    const items = await db.getAllItems();
+    const moved = [];
+    for (const it of items) {
+      const ng = renames.get(it.groupId);
+      if (ng) moved.push({ ...it, groupId: ng });
+    }
+    if (moved.length) await db.putItems(moved);
+    const s = await getSettings();
+    const patch = {};
+    if (renames.has(s.currentGroupId)) patch.currentGroupId = renames.get(s.currentGroupId);
+    if (renames.has(s.collectGroupId)) patch.collectGroupId = renames.get(s.collectGroupId);
+    if (Object.keys(patch).length) await saveSettings(patch);
+  }
+  return [...rootsFinal, ...nested];
 }
 
 // 自定义标签按创建顺序排列（同名按名称稳定排序）
@@ -706,7 +784,8 @@ function lockedView(item) {
     tags: [],
     thumb: null,
     createdAt: item.createdAt,
-    updatedAt: item.updatedAt
+    updatedAt: item.updatedAt,
+    order: typeof item.order === 'number' ? item.order : null
   };
 }
 
@@ -726,7 +805,8 @@ async function toViewItem(item) {
         title: p.title || '',
         description: p.description || '',
         tags: Array.isArray(p.tags) ? p.tags : [],
-        thumb: p.thumb || null
+        thumb: p.thumb || null,
+        order: typeof item.order === 'number' ? item.order : null
       };
     } catch (e) {
       // 解密失败（密钥不匹配/密文损坏）时按锁定占位返回
@@ -796,6 +876,13 @@ async function afterDataChange({ bumpRev = true } = {}) {
 async function notifyDataChanged() {
   try {
     await chrome.runtime.sendMessage({ type: 'ZANGKE_DATA_CHANGED' });
+  } catch {}
+  // 0.15.0：同时通知各标签页里的抽屉脚本，管理界面与插件界面的分组/收藏改动即时同步
+  try {
+    const tabs = await chrome.tabs.query({});
+    await Promise.all(tabs.map((t) =>
+      chrome.tabs.sendMessage(t.id, { type: 'ZANGKE_DATA_CHANGED' }).catch(() => {})
+    ));
   } catch {}
 }
 
@@ -990,12 +1077,14 @@ async function updateItem({ id, patch = {} }) {
 
   if (targetEnc) {
     const updated = { ...item, groupId, secret: true, cipher: await makeCipher(plain), updatedAt: now };
+    if (groupId !== item.groupId) delete updated.order;
     await db.putItem(updated);
     await afterDataChange();
     return { ok: true, item: await toViewItem(updated), state: await buildState() };
   }
   const rec = plainRecord(plain, groupId, item.id, item.createdAt);
-  const updated = { ...rec, updatedAt: now };
+  // 0.15.1：编辑时保留手动排序；移动到其它分组后不再带原 order（在新分组显示在最上方）
+  const updated = { ...rec, updatedAt: now, ...(groupId === item.groupId && typeof item.order === 'number' ? { order: item.order } : {}) };
   await db.putItem(updated);
   await afterDataChange();
   return { ok: true, item: await toViewItem(updated), state: await buildState() };
@@ -1003,28 +1092,33 @@ async function updateItem({ id, patch = {} }) {
 
 async function setGroupEncryption({ id, encrypted }) {
   await checkExpiry();
-  const groups = await db.getAllGroups();
+  const groups = (await db.getAllGroups()).map(normalizeGroup);
   const g = groups.find((x) => x.id === id);
   if (!g) return { ok: false, error: '分组不存在' };
   const want = !!encrypted;
-  if (want === !!g.encrypted) return { ok: true, state: await buildState() };
+  // 0.15.0：加密属性沿子树生效——加密分组时连同全部下级分组一起加密；取消加密时整棵子树一起解密。
+  const descIds = groupDescendantIds(groups, id);
+  const subtree = groups.filter((x) => x.id === id || descIds.has(x.id));
+  if (subtree.every((x) => !!x.encrypted === want)) return { ok: true, state: await buildState() };
   if (!session.key) return { ok: false, code: 'LOCKED', error: '请先解锁后再更改分组加密状态' };
-  const items = (await db.getAllItems()).filter((i) => i.groupId === id);
+  const ids = new Set(subtree.map((x) => x.id));
+  const items = (await db.getAllItems()).filter((i) => ids.has(i.groupId));
   for (const it of items) {
     if (want && !it.secret) {
       const cipher = await makeCipher({
         url: it.url || '', title: it.title || '', description: it.description || '',
         tags: it.tags || [], thumb: it.thumb || null
       });
-      await db.putItem({ id: it.id, groupId: id, secret: true, cipher, createdAt: it.createdAt, updatedAt: it.updatedAt });
+      await db.putItem({ id: it.id, groupId: it.groupId, secret: true, cipher, createdAt: it.createdAt, updatedAt: it.updatedAt, ...(typeof it.order === 'number' ? { order: it.order } : {}) });
     } else if (!want && it.secret) {
       const plain = await decryptRecord(it);
       if (!plain) return { ok: false, error: '部分加密内容解密失败，已中止' };
-      const rec = plainRecord(plain, id, it.id, it.createdAt);
-      await db.putItem({ ...rec, updatedAt: it.updatedAt });
+      const rec = plainRecord(plain, it.groupId, it.id, it.createdAt);
+      await db.putItem({ ...rec, updatedAt: it.updatedAt, ...(typeof it.order === 'number' ? { order: it.order } : {}) });
     }
   }
-  await db.putGroup({ ...g, encrypted: want });
+  const now = Date.now();
+  await db.putGroups(subtree.map((x) => ({ ...x, encrypted: want, updatedAt: now })));
   await afterDataChange();
   return { ok: true, state: await buildState() };
 }
@@ -1035,20 +1129,30 @@ async function deleteItem(id) {
   if (!item) return { ok: false, error: '收藏不存在' };
   await db.deleteItem(id);
   await afterDataChange();
-  return { ok: true, state: await buildState() };
+  return { ok: true, deleted: [item], state: await buildState() };
 }
 
 // ---------------------------------------------------------------------------
 // 分组 CRUD
 // ---------------------------------------------------------------------------
-async function addGroup(name, encrypted = false) {
+async function addGroup(name, encrypted = false, parentId = null) {
   const n = clampText(name, 20);
   if (!n) return { ok: false, error: '请输入分组名称' };
-  if (encrypted && !(await getSettings()).master) return { ok: false, code: 'NO_MASTER', error: '请先设置主密码再创建加密分组' };
-  const groups = await db.getAllGroups();
+  const groups = (await db.getAllGroups()).map(normalizeGroup);
+  let parent = null;
+  if (parentId) {
+    parent = groups.find((g) => g.id === parentId) || null;
+    if (!parent) return { ok: false, error: '上级分组不存在' };
+  }
+  // 加密分组的下级分组必须是加密分组：自动继承上级的加密属性
+  const wantEnc = !!(encrypted || (parent && parent.encrypted));
+  if (wantEnc && !(await getSettings()).master) return { ok: false, code: 'NO_MASTER', error: '请先设置主密码再创建加密分组' };
   if (groups.some((g) => g.name.toLowerCase() === n.toLowerCase())) return { ok: false, error: '已存在同名分组' };
-  const order = groups.reduce((m, g) => Math.max(m, g.order || 0), 0) + 1;
-  const group = { id: uid(), name: n, order, createdAt: Date.now(), encrypted: !!encrypted };
+  const pid = parent ? parent.id : null;
+  const order = groups
+    .filter((g) => (g.parentId || null) === pid)
+    .reduce((m, g) => Math.max(m, g.order || 0), 0) + 1;
+  const group = { id: uid(), name: n, parentId: pid, order, createdAt: Date.now(), encrypted: wantEnc };
   await db.putGroup(group);
   await afterDataChange();
   return { ok: true, group, state: await buildState() };
@@ -1056,72 +1160,84 @@ async function addGroup(name, encrypted = false) {
 
 async function reorderGroups(orderedIds) {
   if (!Array.isArray(orderedIds) || !orderedIds.length) return { ok: false, error: '排序参数无效' };
-  const groups = await db.getAllGroups();
+  const groups = (await db.getAllGroups()).map(normalizeGroup);
   const map = new Map(groups.map((g) => [g.id, g]));
+  // 0.15.0：只对顶层分组排序；下级分组的移动 / 排序走 ZANGKE_MOVE_GROUP
+  const roots = sortGroups(groups.filter((g) => !g.parentId));
   const seen = new Set();
   const ordered = [];
   for (const id of orderedIds) {
     const g = map.get(id);
-    if (!g || seen.has(id)) continue;
+    if (!g || seen.has(id) || g.parentId) continue;
     seen.add(id);
     ordered.push(g);
   }
   // 传入的 id 全部无效时拒绝（避免误把全部分组重置为默认顺序）
   if (!ordered.length) return { ok: false, error: '排序参数无效' };
-  // 把未拖到的分组按原 order 接在后面
-  const rest = groups.filter((g) => !seen.has(g.id)).sort((a, b) => (a.order || 0) - (b.order || 0));
-  const final = [...ordered, ...rest];
+  // 把未拖到的顶层分组按原 order 接在后面
+  const rest = roots.filter((g) => !seen.has(g.id));
   const now = Date.now();
-  for (let i = 0; i < final.length; i++) {
-    final[i] = { ...final[i], order: i + 1, updatedAt: now };
-  }
-  // 默认分组的身份（id === 'default'，承载“移动到默认分组 / 加密收藏”等语义）始终属于列表第一项：
-  // - 把别的分组拖到最前：'default' 这个内部 id 交给它（成为新的默认分组），原默认分组改用新 id；
-  // - 默认分组被拖到后面且存在加密分组：新默认分组必须是非加密分组（加密分组不能持有默认 id），
-  //   取所有非加密分组中排在最前的一个，其余位置保持用户拖出的顺序。
-  const first = final[0];
-  if (first.id !== DEFAULT_GROUP_ID) {
-    if (!first.encrypted) {
-      const staleFirstId = first.id; // 被拖到最前的分组原 id：身份转交后它会被孤儿化
-      const oldIdx = final.findIndex((g) => g.id === DEFAULT_GROUP_ID);
-      const old = oldIdx >= 0 ? final[oldIdx] : null;
-      const newId = uid();
-      const nowTs = Date.now();
-      final[0] = { ...first, id: DEFAULT_GROUP_ID, updatedAt: nowTs };
-      if (old) final[oldIdx] = { ...old, id: newId, updatedAt: nowTs };
-      const itemMoves = [];
-      for (const it of await db.getAllItems()) {
-        if (it.groupId === first.id) itemMoves.push({ ...it, groupId: DEFAULT_GROUP_ID });
-        else if (it.groupId === DEFAULT_GROUP_ID) itemMoves.push({ ...it, groupId: newId });
-      }
-      if (itemMoves.length) await db.putItems(itemMoves);
-      const s = await getSettings();
-      const patch = {};
-      if (s.currentGroupId === first.id) patch.currentGroupId = DEFAULT_GROUP_ID;
-      else if (s.currentGroupId === DEFAULT_GROUP_ID) patch.currentGroupId = newId;
-      if (s.collectGroupId === first.id) patch.collectGroupId = DEFAULT_GROUP_ID;
-      else if (s.collectGroupId === DEFAULT_GROUP_ID) patch.collectGroupId = newId;
-      if (Object.keys(patch).length) await saveSettings(patch);
-      // putGroups 是 upsert、不会删除旧记录：身份转交后原 id 的记录会残留成孤儿分组
-      // （表现为同名分组重复出现），必须显式清理
-      await db.deleteGroups([staleFirstId]);
-    } else {
-      const defIdx = final.findIndex((g) => g.id === DEFAULT_GROUP_ID);
-      const def = defIdx >= 0 ? final[defIdx] : null;
-      const plainIdx = final.findIndex((g) => !g.encrypted && g.id !== DEFAULT_GROUP_ID);
-      if (def && plainIdx > 0) {
-        const plain = final[plainIdx];
-        final[plainIdx] = { ...def, updatedAt: Date.now() };
-        final[defIdx] = { ...plain, updatedAt: Date.now() };
-      } else if (def) {
-        // 其余分组都是加密分组：默认分组必须留在首位（加密分组不能持有默认 id）
-        final.splice(defIdx, 1);
-        final.unshift(def);
-        for (let i = 0; i < final.length; i++) final[i] = { ...final[i], order: i + 1 };
-      }
+  const finalRoots = [...ordered, ...rest];
+  // 默认分组的身份（id === 'default'）始终属于最靠前的普通顶层分组；如发生 id 互换，同步条目 / 设置 / 下级分组
+  const renames = normalizeRootIdentity(finalRoots, now);
+  const final = await finalizeGroupRenames(groups, finalRoots, renames, now);
+  await db.putGroups(final);
+  await afterDataChange();
+  return { ok: true, state: await buildState() };
+}
+
+// 0.15.0：分组移动到新上级 / 指定同级位置（拖入成下级、同级排序、移出到顶层都走这里）
+// msg: { id, parentId?: string|null, beforeId?: string, afterId?: string }
+async function moveGroup(msg = {}) {
+  const id = typeof msg.id === 'string' ? msg.id : '';
+  const groups = (await db.getAllGroups()).map(normalizeGroup);
+  const g = groups.find((x) => x.id === id);
+  if (!g) return { ok: false, error: '分组不存在' };
+  const wantParent = typeof msg.parentId === 'string' && msg.parentId ? msg.parentId : null;
+  if (wantParent) {
+    const parent = groups.find((x) => x.id === wantParent);
+    if (!parent) return { ok: false, error: '目标上级分组不存在' };
+    if (wantParent === id) return { ok: false, error: '不能把分组设为它自己的下级' };
+    if (groupDescendantIds(groups, id).has(wantParent)) return { ok: false, error: '不能把分组移动到它自己的下级分组里' };
+    if (id === DEFAULT_GROUP_ID) return { ok: false, error: '默认分组不能设为下级分组' };
+    if (parent.encrypted && !g.encrypted) {
+      return { ok: false, code: 'ENC_PARENT', error: `「${parent.name}」是加密分组，只能放入同样加密的分组` };
     }
   }
-  await db.putGroups(final);
+  const desc = groupDescendantIds(groups, id);
+  const pickAnchor = (aid) => {
+    if (typeof aid !== 'string' || !aid || aid === id || desc.has(aid)) return null;
+    const a = groups.find((x) => x.id === aid);
+    if (!a || (a.parentId || null) !== wantParent) return null;
+    return a;
+  };
+  const before = pickAnchor(msg.beforeId);
+  const after = pickAnchor(msg.afterId);
+  const siblings = sortGroups(groups.filter((x) => x.id !== id && (x.parentId || null) === wantParent));
+  let idx = siblings.length;
+  if (before) {
+    const bi = siblings.findIndex((x) => x.id === before.id);
+    if (bi >= 0) idx = bi;
+  } else if (after) {
+    const ai = siblings.findIndex((x) => x.id === after.id);
+    if (ai >= 0) idx = ai + 1;
+  }
+  const now = Date.now();
+  siblings.splice(idx, 0, { ...g, parentId: wantParent, updatedAt: now });
+  if (!wantParent) {
+    // 顶层：整理完整的顶层顺序，套用默认身份规则（可能触发 id 互换）
+    const roots = siblings.map((x) => ({ ...x }));
+    const renames = normalizeRootIdentity(roots, now);
+    const final = await finalizeGroupRenames(groups, roots, renames, now);
+    await db.putGroups(final);
+  } else {
+    // 下级：仅在同级内重排 order，其余分组保持不变
+    const updatedSibs = siblings.map((x, i) => ({ ...x, parentId: wantParent, order: i + 1 }));
+    const others = groups
+      .filter((x) => x.id !== id && (x.parentId || null) !== wantParent)
+      .map((x) => ({ ...x, parentId: x.parentId || null }));
+    await db.putGroups([...others, ...updatedSibs]);
+  }
   await afterDataChange();
   return { ok: true, state: await buildState() };
 }
@@ -1140,15 +1256,18 @@ async function renameGroup(id, name) {
 }
 
 async function deleteGroup(id) {
-  const groups = await db.getAllGroups();
+  const groups = (await db.getAllGroups()).map(normalizeGroup);
   const g = groups.find((x) => x.id === id);
   if (!g) return { ok: false, error: '分组不存在' };
   // 删除默认分组时，需要把“默认”身份交给另一个普通分组；没有任何其他分组则不允许删除
   const sorted = sortGroups(groups);
   const others = sorted.filter((x) => x.id !== id);
+  const descIds = groupDescendantIds(groups, id);
   let nextDefaultId = null;
   if (id === DEFAULT_GROUP_ID) {
-    const plain = others.find((x) => !x.encrypted);
+    const plainRoots = others.filter((x) => !x.encrypted && !x.parentId);
+    const plainAny = others.filter((x) => !x.encrypted);
+    const plain = plainRoots[0] || plainAny[0] || null;
     if (!plain) {
       return { ok: false, error: others.length ? '请先取消其他分组的加密，再删除默认分组' : '至少需要保留一个分组' };
     }
@@ -1179,11 +1298,26 @@ async function deleteGroup(id) {
     : [];
   if (extraMove.length) await db.putItems(extraMove);
   await db.deleteGroupAndMoveItems(id, targetId);
+  const now = Date.now();
+  // 0.15.0：被删分组的直接下级分组提升到它的上级（删的是顶层分组则提升到顶层），排到新同级末尾；
+  // 不会随父分组一起删除，各自的收藏仍留在原分组中。
+  const newParent = id === DEFAULT_GROUP_ID ? null : (g.parentId || null);
+  const siblingBase = groups
+    .filter((x) => x.id !== id && !descIds.has(x.id) && (x.parentId || null) === newParent)
+    .reduce((m, x) => Math.max(m, x.order || 0), 0);
+  const promoted = sortGroups(groups.filter((x) => x.parentId === id && x.id !== nextDefaultId))
+    .map((child, i) => ({ ...child, parentId: newParent, order: siblingBase + i + 1, updatedAt: now }));
+  if (promoted.length) await db.putGroups(promoted);
+  let newDefaultGroup = null;
   if (nextDefaultId) {
     const fb = groups.find((x) => x.id === nextDefaultId);
     if (fb) {
-      const now = Date.now();
-      await db.putGroup({ ...fb, id: DEFAULT_GROUP_ID, updatedAt: now });
+      // 新默认分组必须是顶层第一个普通分组：parentId = null，order 小于其余顶层分组
+      const remainingRoots = groups.filter((x) => x.id !== id && x.id !== nextDefaultId && !descIds.has(x.id) && (!x.parentId || x.parentId === id));
+      const minOrder = remainingRoots.reduce((m, x) => Math.min(m, x.order || 0), Infinity);
+      const order = Number.isFinite(minOrder) ? minOrder - 1 : 0;
+      newDefaultGroup = { ...fb, id: DEFAULT_GROUP_ID, parentId: null, order, updatedAt: now };
+      await db.putGroup(newDefaultGroup);
       await db.deleteGroup(nextDefaultId);
     }
   }
@@ -1697,16 +1831,20 @@ async function exportData() {
     exportedAt: new Date().toISOString(),
     rev: s.rev || 0,
     master: s.master || null,
-    groups: sortGroups(groups).map((g) => ({ id: g.id, name: g.name, order: g.order || 0, createdAt: g.createdAt || 0, encrypted: !!g.encrypted })),
+    groups: sortGroups(groups).map((g) => ({ id: g.id, name: g.name, parentId: groupParentId(g), order: g.order || 0, createdAt: g.createdAt || 0, encrypted: !!g.encrypted })),
     tagCategories: sortTagCategories(tagCategories).map((c) => ({ id: c.id, name: c.name, createdAt: c.createdAt || 0 })),
     tags: sortTags(tags).map((t) => ({ id: t.id, name: t.name, categoryId: t.categoryId || null, thumb: t.thumb || null, createdAt: t.createdAt || 0, updatedAt: t.updatedAt || 0 })),
-    items: items.map((i) => i.secret
-      ? { id: i.id, groupId: i.groupId, secret: true, cipher: i.cipher, createdAt: i.createdAt, updatedAt: i.updatedAt }
-      : {
-          id: i.id, groupId: i.groupId, secret: false, url: i.url, title: i.title,
-          description: i.description || '', tags: i.tags || [], thumb: i.thumb || null,
-          createdAt: i.createdAt, updatedAt: i.updatedAt
-        })
+    items: items.map((i) => {
+      // 0.15.1：手动排序 order 随导出 / 同步保留
+      const ord = typeof i.order === 'number' && Number.isFinite(i.order) ? { order: i.order } : {};
+      return i.secret
+        ? { id: i.id, groupId: i.groupId, secret: true, cipher: i.cipher, createdAt: i.createdAt, updatedAt: i.updatedAt, ...ord }
+        : {
+            id: i.id, groupId: i.groupId, secret: false, url: i.url, title: i.title,
+            description: i.description || '', tags: i.tags || [], thumb: i.thumb || null,
+            createdAt: i.createdAt, updatedAt: i.updatedAt, ...ord
+          };
+    })
   };
   return { ok: true, data };
 }
@@ -1763,13 +1901,40 @@ async function importData(data, source = 'file') {
 
   const groupWrites = [];
   const encryptedGroupIds = new Set(localGroups.filter((g) => g.encrypted).map((g) => g.id));
-  for (const g of Array.isArray(data.groups) ? data.groups : []) {
-    if (!g || typeof g.id !== 'string' || !g.id || groupIds.has(g.id)) continue;
+  const incomingGroups = (Array.isArray(data.groups) ? data.groups : []).filter((g) => g && typeof g.id === 'string' && g.id);
+  const incomingGroupIds = new Set(incomingGroups.map((g) => g.id));
+  const pendingGroups = [];
+  for (const g of incomingGroups) {
+    if (groupIds.has(g.id)) continue;
     const name = clampText(g.name, 20) || '未命名分组';
-    groupWrites.push({ id: g.id, name, order: ++maxOrder, createdAt: Number(g.createdAt) || Date.now(), encrypted: !!g.encrypted });
+    // 0.15.0：保留分组层级；上级须存在于本地或本次导入的分组中，默认分组必须留在顶层
+    let pid = groupParentId(g);
+    if (g.id === DEFAULT_GROUP_ID) pid = null;
+    else if (pid && pid !== g.id && !groupIds.has(pid) && !incomingGroupIds.has(pid)) pid = null;
+    pendingGroups.push({ id: g.id, name, parentId: pid, order: ++maxOrder, createdAt: Number(g.createdAt) || Date.now(), encrypted: !!g.encrypted });
     groupIds.add(g.id);
     if (g.encrypted) encryptedGroupIds.add(g.id);
   }
+  // 防止导入数据中的父子关系成环：沿父链上行若回到自己则断开为顶层
+  const pendingParent = new Map(pendingGroups.map((g) => [g.id, g.parentId]));
+  for (const g of pendingGroups) {
+    let cur = g.parentId;
+    const seen = new Set([g.id]);
+    while (cur) {
+      if (seen.has(cur)) { g.parentId = null; break; }
+      seen.add(cur);
+      cur = pendingParent.get(cur) || null;
+    }
+  }
+  // 加密分组的下级只能是加密分组：不满足时把该分组放回顶层
+  const encryptedIds = new Set([
+    ...localGroups.filter((g) => g.encrypted).map((g) => g.id),
+    ...pendingGroups.filter((g) => g.encrypted).map((g) => g.id)
+  ]);
+  for (const g of pendingGroups) {
+    if (g.parentId && encryptedIds.has(g.parentId) && !g.encrypted) g.parentId = null;
+  }
+  groupWrites.push(...pendingGroups);
 
   // 标签分类：按名字合并（本地同名保留本地；本地同 id 跳过导入项），并建立「导入分类 id → 本地分类 id」映射
   const localTagCats = await db.getAllTagCategories();
@@ -1839,6 +2004,7 @@ async function importData(data, source = 'file') {
 
     const updatedAt = Number(raw.updatedAt) || Number(raw.createdAt) || 0;
     const createdAt = Number(raw.createdAt) || updatedAt || Date.now();
+    const rawOrder = typeof raw.order === 'number' && Number.isFinite(raw.order) ? { order: raw.order } : {};
     let groupId = typeof raw.groupId === 'string' && raw.groupId ? raw.groupId : DEFAULT_GROUP_ID;
     if (!groupIds.has(groupId)) groupId = DEFAULT_GROUP_ID;
     // 加密条目必须归属加密分组；非加密分组里的密文统一归入「私密」加密分组
@@ -1858,13 +2024,13 @@ async function importData(data, source = 'file') {
       if (existing) {
         if (!existing.secret) { skipped++; continue; }
         if (updatedAt > (existing.updatedAt || 0)) {
-          const merged = { ...existing, groupId, cipher: raw.cipher, updatedAt };
+          const merged = { ...existing, groupId, cipher: raw.cipher, updatedAt, ...rawOrder };
           itemWrites.push(merged);
           byId.set(merged.id, merged);
           updated++;
         } else skipped++;
       } else {
-        const item = { id: raw.id, groupId, secret: true, cipher: raw.cipher, createdAt, updatedAt: updatedAt || createdAt };
+        const item = { id: raw.id, groupId, secret: true, cipher: raw.cipher, createdAt, updatedAt: updatedAt || createdAt, ...rawOrder };
         itemWrites.push(item);
         byId.set(item.id, item);
         added++;
@@ -1884,7 +2050,7 @@ async function importData(data, source = 'file') {
     if (encryptedGroupIds.has(groupId)) {
       if (!secretsAllowed || !session.key) { secretsSkipped++; skipped++; continue; }
       const cipher = await makeCipher({ url, title, description, tags, thumb });
-      const item = { id: raw.id, groupId, secret: true, cipher, createdAt, updatedAt: updatedAt || createdAt };
+      const item = { id: raw.id, groupId, secret: true, cipher, createdAt, updatedAt: updatedAt || createdAt, ...rawOrder };
       itemWrites.push(item);
       byId.set(item.id, item);
       added++;
@@ -1901,7 +2067,7 @@ async function importData(data, source = 'file') {
           ...target, url, normUrl: norm, title, description,
           tags: tags.length ? tags : (target.tags || []),
           thumb: thumb || target.thumb || null,
-          groupId, updatedAt
+          groupId, updatedAt, ...rawOrder
         };
         itemWrites.push(merged);
         byId.set(merged.id, merged);
@@ -1911,7 +2077,7 @@ async function importData(data, source = 'file') {
     } else {
       const item = {
         id: raw.id, groupId, secret: false, url, normUrl: norm, title, description,
-        tags, thumb, createdAt, updatedAt: updatedAt || createdAt
+        tags, thumb, createdAt, updatedAt: updatedAt || createdAt, ...rawOrder
       };
       itemWrites.push(item);
       byId.set(item.id, item);
@@ -1993,13 +2159,14 @@ async function exportToBookmarks({ mode = 'merge' } = {}) {
   }
   const root = await bmEnsureRoot();
 
-  // 分组 → 子文件夹（默认分组直接放根下）
+  // 0.15.5：分组 → 嵌套子文件夹（保留分组层级：子分组的文件夹建在父分组文件夹下；默认分组的收藏直接放根下）
   const folderByGroup = new Map();
-  for (const g of sortGroups(groups)) {
+  for (const { group: g } of flattenGroupTree(groups.map(normalizeGroup))) {
     if (g.id === DEFAULT_GROUP_ID) continue;
-    const kids = await chrome.bookmarks.getChildren(root.id);
+    const parentFolderId = (g.parentId && folderByGroup.get(g.parentId)) || root.id;
+    const kids = await chrome.bookmarks.getChildren(parentFolderId);
     let f = kids.find((n) => n.title === g.name && !n.url);
-    if (!f) f = await chrome.bookmarks.create({ title: g.name, parentId: root.id });
+    if (!f) f = await chrome.bookmarks.create({ title: g.name, parentId: parentFolderId });
     folderByGroup.set(g.id, f.id);
   }
 
@@ -2056,27 +2223,20 @@ async function importFromBookmarksPreview() {
   };
 }
 
-// 把书签树摊平成 { path: [分组名...], url, title }；「书签栏/其他收藏夹/移动设备书签」视为透明层
-function bmFlattenTree(tree) {
-  const out = [];
-  const walk = (nodes, path, transparent) => {
-    for (const n of nodes) {
-      if (n.url) {
-        if (isHttpUrl(n.url)) out.push({ path, url: n.url, title: n.title || '' });
-      } else if (n.children) {
-        walk(n.children, transparent || !n.title ? path : [...path, n.title], false);
-      }
-    }
-  };
-  const root = Array.isArray(tree) && tree[0] ? tree[0] : { children: [] };
-  walk(root.children || [], [], true);
-  return out;
+// 统计文件夹树里的书签数量（含所有子文件夹）
+function bmCountItems(node) {
+  let n = (node.items || []).length;
+  for (const c of node.children || []) n += bmCountItems(c);
+  return n;
 }
 
 // 从浏览器书签导入。mode: 'merge' | 'replace'
+// 0.15.5：按书签文件夹树逐层重建分组（保留父子层级 parentId），不再把多层文件夹压成「A / B / C」一个分组名。
 async function importFromBookmarks({ mode = 'merge' } = {}) {
-  const flat = bmFlattenTree(await chrome.bookmarks.getTree());
-  if (!flat.length) return { ok: false, error: '浏览器书签里没有可导入的网页' };
+  // 书签文件夹树：{ items, children: [{ name, items, children }] }；「上上签」同步根文件夹视为透明层
+  const folderTree = bookmarkFolderTree(await chrome.bookmarks.getTree(), BM_ROOT_NAME);
+  const totalBookmarks = bmCountItems(folderTree);
+  if (!totalBookmarks) return { ok: false, error: '浏览器书签里没有可导入的网页' };
 
   let groups = await db.getAllGroups();
   if (mode === 'replace') {
@@ -2098,17 +2258,19 @@ async function importFromBookmarks({ mode = 'merge' } = {}) {
     if (Object.keys(patchRep).length) await saveSettings(patchRep);
   }
 
-  // 分组名 → id（大小写不敏感复用已有分组；缺失的按书签文件夹层级创建）
-  const groupByName = new Map();
-  for (const g of groups) groupByName.set(g.name.toLowerCase(), g);
-  const ensureGroup = async (name) => {
+  // 分组按「上级 id + 分组名（大小写不敏感）」复用已有分组；缺失的按书签文件夹层级新建（带 parentId）
+  const groupKey = (parentId, name) => `${parentId || ''}\u0000${String(name).toLowerCase()}`;
+  const groupByKey = new Map();
+  for (const g of groups) groupByKey.set(groupKey(groupParentId(g), g.name), g);
+  const ensureGroup = async (name, parentId = null) => {
     const n = clampText(name, 20) || '未命名分组';
-    const hit = groupByName.get(n.toLowerCase());
+    const key = groupKey(parentId, n);
+    const hit = groupByKey.get(key);
     if (hit) return hit;
     const order = (await db.getAllGroups()).reduce((m, g) => Math.max(m, g.order || 0), 0) + 1;
-    const g = { id: uid(), name: n, order, createdAt: Date.now(), encrypted: false };
+    const g = { id: uid(), name: n, parentId: parentId || null, order, createdAt: Date.now(), encrypted: false };
     await db.putGroup(g);
-    groupByName.set(n.toLowerCase(), g);
+    groupByKey.set(key, g);
     return g;
   };
 
@@ -2122,40 +2284,46 @@ async function importFromBookmarks({ mode = 'merge' } = {}) {
 
   let added = 0;
   let skipped = 0;
-  let groupsCreated = 0;
+  const enrichIds = [];
   const beforeGroups = (await db.getAllGroups()).length;
   const now = Date.now();
-  const enrichIds = [];
-  for (const bm of flat) {
-    const norm = normalizeUrl(bm.url);
-    if (mode !== 'replace' && existing.has(norm)) { skipped++; continue; }
-    let group;
-    if (bm.path.length) {
-      group = await ensureGroup(bm.path.join(' / '));
-    } else {
-      group = groups.find((g) => g.id === DEFAULT_GROUP_ID) || (await ensureGroup('默认分组'));
+  const defaultGroup = groups.find((g) => g.id === DEFAULT_GROUP_ID) || (await ensureGroup('默认分组', null));
+  const importItems = async (list, group) => {
+    for (const bm of list) {
+      const norm = normalizeUrl(bm.url);
+      if (mode !== 'replace' && existing.has(norm)) { skipped++; continue; }
+      const item = {
+        id: uid(),
+        groupId: group.id,
+        secret: false,
+        url: bm.url,
+        normUrl: norm,
+        title: clampText(bm.title, 300) || hostnameOf(bm.url) || bm.url,
+        description: '',
+        tags: [],
+        thumb: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      await db.putItem(item);
+      existing.add(norm);
+      added++;
+      if (enrichIds.length < BM_ENRICH_MAX) enrichIds.push(item.id);
     }
-    const item = {
-      id: uid(),
-      groupId: group.id,
-      secret: false,
-      url: bm.url,
-      normUrl: norm,
-      title: clampText(bm.title, 300) || hostnameOf(bm.url) || bm.url,
-      description: '',
-      tags: [],
-      thumb: null,
-      createdAt: now,
-      updatedAt: now
-    };
-    await db.putItem(item);
-    existing.add(norm);
-    added++;
-    if (enrichIds.length < BM_ENRICH_MAX) enrichIds.push(item.id);
-  }
+  };
+  // 逐层遍历文件夹树：每个文件夹 → 一个分组（parentId 指向父分组），书签归入对应分组，再递归子文件夹
+  const walkFolders = async (node, parentId) => {
+    for (const child of node.children || []) {
+      const g = await ensureGroup(child.name, parentId);
+      await importItems(child.items || [], g);
+      await walkFolders(child, g.id);
+    }
+  };
+  await importItems(folderTree.items || [], defaultGroup);
+  await walkFolders(folderTree, null);
 
   const afterGroups = (await db.getAllGroups()).length;
-  groupsCreated = Math.max(0, afterGroups - beforeGroups);
+  const groupsCreated = Math.max(0, afterGroups - beforeGroups);
 
   await afterDataChange();
   // 后台异步补全标题 / 缩略图 / 标签（不阻塞导入返回）
@@ -2163,7 +2331,7 @@ async function importFromBookmarks({ mode = 'merge' } = {}) {
   return {
     ok: true, mode, added, skipped, groupsCreated,
     enrichTotal: enrichIds.length,
-    enrichCapped: flat.length - skipped > BM_ENRICH_MAX,
+    enrichCapped: totalBookmarks - skipped > BM_ENRICH_MAX,
     state: await buildState()
   };
 }
@@ -2606,7 +2774,7 @@ async function adminGroupItems(groupId) {
   await checkExpiry();
   const gid = String(groupId || '');
   const items = (await db.getAllItems()).filter((i) => i.groupId === gid);
-  items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  items.sort(compareManualItems);
   const out = [];
   for (const it of items) {
     const v = await toViewItem(it);
@@ -2620,10 +2788,128 @@ async function adminGroupItems(groupId) {
       description: v.locked ? '' : (v.description || ''),
       tags: v.locked ? [] : (Array.isArray(v.tags) ? v.tags : []),
       createdAt: v.createdAt || 0,
-      updatedAt: v.updatedAt || 0
+      updatedAt: v.updatedAt || 0,
+      order: typeof v.order === 'number' ? v.order : null
     });
   }
   return { ok: true, items: out };
+}
+
+// 0.15.1：条目在分组内拖拽排序——按 orderedIds 重新写入 order（0..n-1），未列出的条目按当前顺序接在后面
+async function reorderItems({ groupId, orderedIds } = {}) {
+  await checkExpiry();
+  const gid = String(groupId || '');
+  const all = await db.getAllItems();
+  const inGroup = all.filter((i) => i.groupId === gid);
+  if (!inGroup.length) return { ok: false, error: '分组暂无收藏' };
+  const ids = Array.isArray(orderedIds) ? orderedIds.map(String) : [];
+  const map = new Map(inGroup.map((i) => [i.id, i]));
+  const seq = [];
+  const seen = new Set();
+  for (const id of ids) {
+    if (map.has(id) && !seen.has(id)) { seen.add(id); seq.push(map.get(id)); }
+  }
+  for (const it of inGroup.slice().sort(compareManualItems)) {
+    if (!seen.has(it.id)) seq.push(it);
+  }
+  const now = Date.now();
+  const writes = seq.map((it, i) => ({ ...it, order: i, updatedAt: now }));
+  await db.putItems(writes);
+  await afterDataChange();
+  return { ok: true, order: seq.map((it) => it.id), state: await buildState() };
+}
+
+// 0.15.3：批量移动收藏到另一个分组（圈选后拖到分组行）
+// 跨加密边界时自动转换明文 / 密文；移入的条目不带原 order（在新分组显示在最上方）；加密分组需先解锁
+async function moveItems({ ids = [], groupId } = {}) {
+  await checkExpiry();
+  const gid = String(groupId || '');
+  const groups = (await db.getAllGroups()).map(normalizeGroup);
+  const target = groups.find((g) => g.id === gid);
+  if (!target) return { ok: false, error: '目标分组不存在' };
+  const uniq = new Set((Array.isArray(ids) ? ids : []).map((x) => String(x || '')).filter(Boolean));
+  if (!uniq.size) return { ok: false, error: '请选择要移动的收藏' };
+  const items = (await db.getAllItems()).filter((i) => uniq.has(i.id));
+  if (!items.length) return { ok: false, error: '收藏不存在' };
+  const now = Date.now();
+  const writes = [];
+  for (const it of items) {
+    if (it.groupId === gid) continue;
+    if (target.encrypted) {
+      if (!session.key) return { ok: false, code: 'LOCKED', error: '请先解锁后再移动到加密分组' };
+      if (it.secret) {
+        writes.push({ id: it.id, groupId: gid, secret: true, cipher: it.cipher, createdAt: it.createdAt, updatedAt: now });
+      } else {
+        const cipher = await makeCipher({
+          url: it.url || '', title: it.title || '', description: it.description || '',
+          tags: it.tags || [], thumb: it.thumb || null
+        });
+        writes.push({ id: it.id, groupId: gid, secret: true, cipher, createdAt: it.createdAt, updatedAt: now });
+      }
+    } else if (it.secret) {
+      if (!session.key) return { ok: false, code: 'LOCKED', error: '请先解锁后再移动加密收藏' };
+      const plain = await decryptRecord(it);
+      if (!plain) return { ok: false, error: '部分加密内容解密失败，已中止移动' };
+      const rec = plainRecord(plain, gid, it.id, it.createdAt);
+      writes.push({ ...rec, updatedAt: now });
+    } else {
+      const rec = plainRecord(it, gid, it.id, it.createdAt);
+      writes.push({ ...rec, updatedAt: now });
+    }
+  }
+  if (!writes.length) return { ok: true, moved: 0, state: await buildState() };
+  await db.putItems(writes);
+  await afterDataChange();
+  return { ok: true, moved: writes.length, state: await buildState() };
+}
+
+// 0.15.1：批量删除（横拖 / 双击 / 圈选删除共用），返回被删记录的完整快照供「撤销」恢复
+async function deleteItems(ids = []) {
+  await checkExpiry();
+  const uniq = Array.from(new Set((Array.isArray(ids) ? ids : []).map((x) => String(x || '')).filter(Boolean)));
+  const deleted = [];
+  for (const id of uniq) {
+    const item = await db.getItem(id);
+    if (!item) continue;
+    deleted.push(item);
+    await db.deleteItem(id);
+  }
+  if (!deleted.length) return { ok: false, error: '收藏不存在' };
+  await afterDataChange();
+  return { ok: true, deleted, state: await buildState() };
+}
+
+// 0.15.1：撤销删除——把 deleteItem / deleteItems 返回的快照写回
+async function restoreItems(items = []) {
+  await checkExpiry();
+  if (!Array.isArray(items) || !items.length) return { ok: false, error: '没有可恢复的收藏' };
+  const groups = (await db.getAllGroups()).map(normalizeGroup);
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  let count = 0;
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id) continue;
+    const rawGroup = groupById.get(raw.groupId);
+    const target = rawGroup && (!rawGroup.encrypted || raw.secret) ? rawGroup : groupById.get(DEFAULT_GROUP_ID);
+    const groupId = target ? target.id : DEFAULT_GROUP_ID;
+    const createdAt = typeof raw.createdAt === 'number' && raw.createdAt ? raw.createdAt : Date.now();
+    const updatedAt = typeof raw.updatedAt === 'number' && raw.updatedAt ? raw.updatedAt : createdAt;
+    const orderPart = typeof raw.order === 'number' && Number.isFinite(raw.order) ? { order: raw.order } : {};
+    if (raw.secret) {
+      if (!raw.cipher) continue;
+      await db.putItem({ id: raw.id, groupId, secret: true, cipher: raw.cipher, createdAt, updatedAt, ...orderPart });
+    } else {
+      const url = String(raw.url || '');
+      await db.putItem({
+        ...plainRecord(raw, groupId, raw.id, createdAt),
+        updatedAt,
+        ...orderPart
+      });
+    }
+    count++;
+  }
+  if (!count) return { ok: false, error: '没有可恢复的收藏' };
+  await afterDataChange();
+  return { ok: true, count, state: await buildState() };
 }
 
 // ---------------------------------------------------------------------------
@@ -2675,8 +2961,20 @@ async function handleMessage(msg, sender) {
     case 'ZANGKE_DELETE_ITEM':
       return deleteItem(msg.id);
 
+    case 'ZANGKE_REORDER_ITEMS':
+      return reorderItems({ groupId: msg.groupId, orderedIds: msg.orderedIds });
+
+    case 'ZANGKE_DELETE_ITEMS':
+      return deleteItems(msg.ids);
+
+    case 'ZANGKE_RESTORE_ITEMS':
+      return restoreItems(msg.items);
+
+    case 'ZANGKE_MOVE_ITEMS':
+      return moveItems({ ids: msg.ids, groupId: msg.groupId });
+
     case 'ZANGKE_ADD_GROUP':
-      return addGroup(msg.name, !!msg.encrypted);
+      return addGroup(msg.name, !!msg.encrypted, msg.parentId || null);
 
     case 'ZANGKE_SET_GROUP_ENCRYPTION':
       return setGroupEncryption({ id: msg.id, encrypted: !!msg.encrypted });
@@ -2686,6 +2984,9 @@ async function handleMessage(msg, sender) {
 
     case 'ZANGKE_REORDER_GROUPS':
       return reorderGroups(msg.orderedIds);
+
+    case 'ZANGKE_MOVE_GROUP':
+      return moveGroup({ id: msg.id, parentId: msg.parentId || null, beforeId: msg.beforeId || null, afterId: msg.afterId || null });
 
     case 'ZANGKE_DELETE_GROUP':
       return deleteGroup(msg.id);

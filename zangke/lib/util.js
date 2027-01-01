@@ -226,3 +226,155 @@ export function extractImageUrl(text) {
 export function isoNow() {
   return new Date().toISOString();
 }
+
+// ---------------------------------------------------------------------------
+// 分组层级（0.15.0）：group.parentId 指向上级分组；null / 空 / 不存在 = 顶层
+// ---------------------------------------------------------------------------
+
+/** 取分组有效的上级 id（非空字符串），否则 null */
+export function groupParentId(g) {
+  const p = g && g.parentId;
+  return typeof p === 'string' && p ? p : null;
+}
+
+function sortSiblingGroups(list) {
+  return [...list].sort((a, b) =>
+    (a.order || 0) - (b.order || 0) ||
+    (a.createdAt || 0) - (b.createdAt || 0) ||
+    String(a.id || '').localeCompare(String(b.id || ''))
+  );
+}
+
+/**
+ * 把扁平的分组数组整理成森林：
+ * - 上级不存在 / 指向自己 → 视为顶层
+ * - 出现环（A→B→A）→ 把环上第一个节点的上级断开，归为顶层
+ * 返回 { list, byId, parentOf, kids }，其中 kids 的键是父分组 id，顶层用 ''。
+ */
+export function buildGroupForest(groups) {
+  const list = (Array.isArray(groups) ? groups : []).filter((g) => g && typeof g.id === 'string' && g.id);
+  const byId = new Map(list.map((g) => [g.id, g]));
+  const parentOf = new Map();
+  for (const g of list) {
+    let p = groupParentId(g);
+    if (p && (!byId.has(p) || p === g.id)) p = null;
+    parentOf.set(g.id, p);
+  }
+  // 破环：沿着上级链向上走，若回到自己，则把当前分组提升为顶层
+  for (const g of list) {
+    const seen = new Set([g.id]);
+    let cur = parentOf.get(g.id);
+    while (cur) {
+      if (seen.has(cur)) { parentOf.set(g.id, null); break; }
+      seen.add(cur);
+      cur = parentOf.get(cur);
+    }
+  }
+  const kids = new Map();
+  for (const g of list) {
+    const key = parentOf.get(g.id) || '';
+    if (!kids.has(key)) kids.set(key, []);
+    kids.get(key).push(g);
+  }
+  for (const [key, arr] of kids) kids.set(key, sortSiblingGroups(arr));
+  return { list, byId, parentOf, kids };
+}
+
+/**
+ * 深度优先前序展开分组树：
+ * 返回 [{ group, depth, hasChildren, parentId }]，同级按 order / createdAt 排序。
+ */
+export function flattenGroupTree(groups) {
+  const { kids, parentOf } = buildGroupForest(groups);
+  const out = [];
+  const walk = (parentKey, depth) => {
+    for (const g of kids.get(parentKey) || []) {
+      const children = kids.get(g.id) || [];
+      out.push({ group: g, depth, hasChildren: children.length > 0, parentId: parentOf.get(g.id) || null });
+      walk(g.id, depth + 1);
+    }
+  };
+  walk('', 0);
+  return out;
+}
+
+/** 返回某分组的全部后代分组 id 集合（不含自身） */
+export function groupDescendantIds(groups, id) {
+  const { kids } = buildGroupForest(groups);
+  const out = new Set();
+  const walk = (pid) => {
+    for (const c of kids.get(pid) || []) {
+      if (out.has(c.id)) continue;
+      out.add(c.id);
+      walk(c.id);
+    }
+  };
+  walk(id);
+  return out;
+}
+
+/** 分组选择项文本：用全角空格按深度缩进，体现层级 */
+export function groupOptionLabel(g, depth) {
+  const name = String((g && g.name) || '');
+  return depth ? `${'　'.repeat(depth)}${name}` : name;
+}
+
+/**
+ * 0.15.1：收藏条目在管理页分组内的显示顺序。
+ * - 带手动 order 的条目按 order 升序排在后面；
+ * - 没有 order 的条目（旧数据 / 新收藏 / 刚移动进来的）排在最前，按 createdAt 倒序（新收藏在最上方）；
+ * - 同一 order 或都没有 order 时用 createdAt 倒序、id 兜底，保证排序稳定。
+ */
+export function compareManualItems(a, b) {
+  const ao = a && typeof a.order === 'number' && Number.isFinite(a.order) ? a.order : null;
+  const bo = b && typeof b.order === 'number' && Number.isFinite(b.order) ? b.order : null;
+  const byTime = (b && b.createdAt ? b.createdAt : 0) - (a && a.createdAt ? a.createdAt : 0)
+    || String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
+  if (ao === null && bo === null) return byTime;
+  if (ao === null) return -1;
+  if (bo === null) return 1;
+  return (ao - bo) || byTime;
+}
+
+/**
+ * 0.15.5：把浏览器书签树转成「文件夹树」，保留文件夹之间的父子层级（供书签导入重建多级分组）。
+ * 返回 { name: '', items: [{ url, title }], children: [node] }，node = { name, items, children }。
+ * - 顶层节点（书签栏 / 其他收藏夹 / 移动设备书签）视为透明层：其中的书签归入根节点（导入到默认分组）；
+ * - 位于「其他收藏夹」下、名为 rootFolderName 的同步文件夹（本扩展导出的「上上签」）同样视为透明层，
+ *   使「导出 → 导入」能还原原始分组层级；
+ * - 同一父级下同名的文件夹合并为一个节点（与分组「同上级同名复用」规则一致）；
+ * - 只保留 http / https 书签。
+ */
+export function bookmarkFolderTree(tree, rootFolderName = '上上签') {
+  const root = { name: '', items: [], children: [] };
+  const childOf = (parent, name) => {
+    let node = parent.children.find((c) => c.name === name);
+    if (!node) { node = { name, items: [], children: [] }; parent.children.push(node); }
+    return node;
+  };
+  const walk = (nodes, parent, topLevel, parentIsOther) => {
+    for (const n of nodes || []) {
+      if (!n) continue;
+      if (n.url) {
+        if (isHttpUrl(n.url)) parent.items.push({ url: n.url, title: n.title || '' });
+        continue;
+      }
+      if (!Array.isArray(n.children)) continue;
+      if (topLevel) {
+        const isOther = n.id === '2' || /其他收藏夹|Other bookmarks/i.test(n.title || '');
+        walk(n.children, parent, false, isOther);
+        continue;
+      }
+      if (parentIsOther && rootFolderName && n.title === rootFolderName) {
+        walk(n.children, parent, false, false);
+        continue;
+      }
+      if (!n.title) { walk(n.children, parent, false, false); continue; }
+      const node = childOf(parent, n.title);
+      walk(n.children, node, false, false);
+    }
+  };
+  const top = Array.isArray(tree) && tree[0] && Array.isArray(tree[0].children) ? tree[0].children : [];
+  walk(top, root, true, false);
+  return root;
+}

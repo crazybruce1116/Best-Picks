@@ -1,6 +1,6 @@
 // 上上签 · 设置页 / 同步守护（ES module）
 import { passwordStrength } from './lib/crypto.js';
-import { formatBytes, formatClock, bytesToB64, dataURLToBytes, extractImageUrl } from './lib/util.js';
+import { formatBytes, formatClock, bytesToB64, dataURLToBytes, extractImageUrl, flattenGroupTree, buildGroupForest, groupDescendantIds, groupOptionLabel } from './lib/util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -22,7 +22,9 @@ const state = {
   // 0.14.1：分组页「展开查看 / 单条编辑」状态
   expandedGroups: new Set(),
   groupItems: new Map(), // groupId -> 条目数组（不含缩略图）
-  groupItemsLoading: new Set()
+  groupItemsLoading: new Set(),
+  // 0.15.1：圈选选中的条目 id 集合（批量删除用）
+  selectedItemIds: new Set()
 };
 
 // ---------------------------------------------------------------------------
@@ -48,7 +50,9 @@ const ICONS = {
   arrowUp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
   arrowDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>',
   lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
-  unlock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>'
+  unlock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  cornerUpLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>'
 };
 
 function iconBtn(name, title, cls = '', onClick = null) {
@@ -77,17 +81,33 @@ function send(msg) {
   });
 }
 
-function toast(text, type = 'info') {
+function toast(text, type = 'info', opts = {}) {
   const root = $('#toastRoot');
-  if (!root) return;
-  const t = el('div', 'toast' + (type === 'error' ? ' is-error' : type === 'ok' ? ' is-ok' : ''), text);
-  root.appendChild(t);
-  setTimeout(() => {
+  if (!root) return null;
+  const t = el('div', 'toast' + (type === 'error' ? ' is-error' : type === 'ok' ? ' is-ok' : ''));
+  t.appendChild(el('span', 'toast-text', text));
+  let timer = null;
+  const dismiss = () => {
+    if (timer) clearTimeout(timer);
     t.style.opacity = '0';
     t.style.transform = 'translateY(6px)';
     t.style.transition = 'all .25s';
     setTimeout(() => t.remove(), 280);
-  }, 3000);
+  };
+  // 0.15.1：可带操作按钮（删除后的「撤销」）
+  if (opts.actionLabel && typeof opts.onAction === 'function') {
+    const btn = el('button', 'toast-action', opts.actionLabel);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      const fn = opts.onAction;
+      dismiss();
+      try { fn(); } catch (e) { /* ignore */ }
+    });
+    t.appendChild(btn);
+  }
+  root.appendChild(t);
+  timer = setTimeout(dismiss, Number(opts.duration) > 0 ? Number(opts.duration) : 3000);
+  return t;
 }
 
 function log(line) {
@@ -593,58 +613,159 @@ function renderOverview() {
   $('#overviewStatus').innerHTML = rows.join('');
 }
 
+// 0.15.0：分组树——按 parentId 分层渲染；加密分组未解锁时连同其下级一起隐藏
+function visibleGroupTree(a) {
+  const groups = Array.isArray(a.groups) ? a.groups : [];
+  const lockedEnc = !a.session || !a.session.unlocked;
+  const hidden = new Set();
+  if (lockedEnc) {
+    for (const g of groups) {
+      if (!g.encrypted) continue;
+      hidden.add(g.id);
+      for (const id of groupDescendantIds(groups, g.id)) hidden.add(id);
+    }
+  }
+  return flattenGroupTree(groups.filter((g) => !hidden.has(g.id)));
+}
+
+function siblingGroupsOf(g) {
+  const groups = (state.admin && state.admin.groups) || [];
+  const pid = g.parentId || null;
+  return groups
+    .filter((x) => (x.parentId || null) === pid)
+    .sort((x, y) => (x.order || 0) - (y.order || 0) || (x.createdAt || 0) - (y.createdAt || 0));
+}
+
 function renderGroups() {
   const a = state.admin;
   if (!a) return;
+  // 0.15.1：清理已不存在的选中项并刷新批量操作条
+  if (state.selectedItemIds.size) {
+    const known = new Set();
+    for (const arr of state.groupItems.values()) for (const it of arr || []) known.add(it.id);
+    for (const id of Array.from(state.selectedItemIds)) if (!known.has(id)) state.selectedItemIds.delete(id);
+  }
+  updateItemSelBar();
   const list = $('#groupList');
   list.innerHTML = '';
   if (!a.groups.length) {
     list.appendChild(el('div', 'note', '还没有分组。'));
     return;
   }
-  const lockedEnc = !a.session || !a.session.unlocked;
-  for (const g of a.groups) {
-    // 0.14.5：加密分组在未解锁（全局锁定）时整体隐藏——分组行与内容都不渲染，解锁后才出现
-    if (g.encrypted && lockedEnc) continue;
-    const expanded = state.expandedGroups.has(g.id);
-    const block = el('div', 'group-block');
-    block.dataset.groupBlock = g.id;
-    // 0.14.3：去掉小箭头，整行（分组名 / 计数 / 空白处）点击即展开或收起下级收藏
-    const row = el('div', 'group-row' + (expanded ? ' is-open' : ''));
-    row.draggable = true;
-    row.dataset.dragGroup = g.id;
-    row.title = expanded ? '点击收起该分组的收藏（拖动可调整分组顺序）' : '点击展开查看并编辑该分组的收藏（拖动可调整分组顺序）';
-    const handle = el('span', 'g-handle');
-    handle.setAttribute('aria-hidden', 'true');
-    handle.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>';
-    row.appendChild(handle);
-    const gname = el('span', 'g-name', g.name);
-    row.appendChild(gname);
-    row.appendChild(el('span', 'g-count', `${g.count} 条`));
-    if (g.id === 'default') row.appendChild(el('span', 'badge badge-indigo', '默认'));
-    if (g.encrypted) row.appendChild(el('span', 'badge badge-amber', '加密分组'));
-    // 0.14.4：分组操作改为图标按钮（上移 / 下移 / 加密锁 / 重命名铅笔 / 删除垃圾桶）
-    const actions = el('div', 'g-actions');
-    const left = iconBtn('arrowUp', '上移分组', '', () => moveGroup(g.id, -1));
-    left.disabled = g === a.groups[0];
-    actions.appendChild(left);
-    const right = iconBtn('arrowDown', '下移分组', '', () => moveGroup(g.id, 1));
-    right.disabled = g === a.groups[a.groups.length - 1];
-    actions.appendChild(right);
-    // 0.14.5：锁图标统一为闭合锁——普通分组灰色（点击设为加密），已加密分组红色（点击取消加密）
-    actions.appendChild(iconBtn('lock', g.encrypted ? '取消加密分组（当前已加密）' : '设为加密分组', g.encrypted ? 'is-locked' : '', () => toggleGroupEncryption(g)));
-    actions.appendChild(iconBtn('pencil', '重命名分组', '', () => renameGroup(g)));
-    actions.appendChild(iconBtn('trash', '删除分组', 'is-danger', () => deleteGroup(g)));
-    row.appendChild(actions);
-    // 0.14.3：整行点击切换展开；行内操作按钮与拖拽手柄不触发
-    row.addEventListener('click', (e) => {
-      if (e.target.closest('.g-actions') || e.target.closest('.g-handle')) return;
-      toggleGroupExpand(g.id);
-    });
-    block.appendChild(row);
-    if (expanded) block.appendChild(renderGroupItemsBlock(g));
-    list.appendChild(block);
+  const nodes = visibleGroupTree(a);
+  for (const { group: g, depth } of nodes) list.appendChild(renderGroupBlock(g, depth, a));
+}
+
+// 0.15.3：分组名行内改名（双击分组名触发；Enter / 失焦保存，Esc 取消）
+function startGroupNameEdit(g, nameEl) {
+  if (!g || !nameEl || !nameEl.parentNode) return;
+  if (nameEl.parentNode.querySelector('.g-name-input')) return;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'g-name-input';
+  input.maxLength = 20;
+  input.value = g.name || '';
+  input.setAttribute('aria-label', '编辑分组名称');
+  input.draggable = false;
+  input.addEventListener('dragstart', (e) => e.preventDefault());
+  nameEl.replaceWith(input);
+  let done = false;
+  const restore = () => { if (input.parentNode) input.replaceWith(nameEl); };
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const next = input.value.trim();
+    if (!commit || next === g.name) { restore(); return; }
+    if (!next) { toast('分组名称不能为空', 'error'); done = false; input.focus(); return; }
+    let res = null;
+    try { res = await send({ type: 'ZANGKE_RENAME_GROUP', id: g.id, name: next }); } catch (err) { res = null; }
+    if (res && res.ok) {
+      toast('已重命名', 'ok');
+      await refreshAdmin();
+    } else {
+      toast((res && res.error) || '重命名失败', 'error');
+      done = false;
+      input.focus();
+    }
+  };
+  input.addEventListener('keydown', (ev) => {
+    if (ev.isComposing) return;
+    if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); finish(true); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+  });
+  input.addEventListener('click', (ev) => ev.stopPropagation());
+  input.addEventListener('dblclick', (ev) => ev.stopPropagation());
+  input.addEventListener('blur', () => { finish(true); });
+  setTimeout(() => { try { input.focus(); input.select(); } catch (err) { /* ignore */ } }, 20);
+}
+
+function renderGroupBlock(g, depth, a) {
+  const expanded = state.expandedGroups.has(g.id);
+  const block = el('div', 'group-block' + (depth ? ' is-child' : ''));
+  block.dataset.groupBlock = g.id;
+  block.dataset.depth = String(depth);
+  block.style.setProperty('--depth', String(depth));
+  // 0.14.3：去掉小箭头，整行（分组名 / 计数 / 空白处）点击即展开或收起下级收藏
+  const row = el('div', 'group-row' + (expanded ? ' is-open' : '') + (depth ? ' is-child-row' : ''));
+  row.draggable = true;
+  row.dataset.dragGroup = g.id;
+  row.dataset.depth = String(depth);
+  row.style.setProperty('--depth', String(depth));
+  row.title = '点击展开 / 收起该分组的收藏；拖动可调整同级顺序，拖到某个分组中间可把它变为该分组的下级';
+  const handle = el('span', 'g-handle');
+  handle.setAttribute('aria-hidden', 'true');
+  handle.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>';
+  row.appendChild(handle);
+  const gname = el('span', 'g-name', g.name);
+  row.appendChild(gname);
+  row.appendChild(el('span', 'g-count', `${g.count} 条`));
+  if (g.id === 'default') row.appendChild(el('span', 'badge badge-indigo', '默认'));
+  if (g.encrypted) row.appendChild(el('span', 'badge badge-amber', '加密分组'));
+  // 0.14.4：分组操作改为图标按钮；0.15.0 增加「新建下级分组」与「移出到顶层」
+  const sibs = siblingGroupsOf(g);
+  const sibIdx = sibs.findIndex((x) => x.id === g.id);
+  const actions = el('div', 'g-actions');
+  const left = iconBtn('arrowUp', '上移分组', '', () => moveGroup(g.id, -1));
+  left.disabled = sibIdx <= 0;
+  actions.appendChild(left);
+  const right = iconBtn('arrowDown', '下移分组', '', () => moveGroup(g.id, 1));
+  right.disabled = sibIdx < 0 || sibIdx >= sibs.length - 1;
+  actions.appendChild(right);
+  actions.appendChild(iconBtn('plus', '新建下级分组', 'is-add', () => createSubgroup(g)));
+  if (g.parentId && g.id !== 'default') {
+    actions.appendChild(iconBtn('cornerUpLeft', '移出到顶层', '', () => moveGroupToRoot(g)));
   }
+  // 0.14.5：锁图标统一为闭合锁——普通分组灰色（点击设为加密），已加密分组红色（点击取消加密）
+  actions.appendChild(iconBtn('lock', g.encrypted ? '取消加密分组（当前已加密）' : '设为加密分组', g.encrypted ? 'is-locked' : '', () => toggleGroupEncryption(g)));
+  actions.appendChild(iconBtn('pencil', '重命名分组', '', () => renameGroup(g)));
+  actions.appendChild(iconBtn('trash', '删除分组', 'is-danger', () => deleteGroup(g)));
+  row.appendChild(actions);
+  // 0.14.3：整行点击切换展开；行内操作按钮与拖拽手柄不触发
+  // 0.15.3：分组名双击行内改名——单击分组名延迟 200ms 展开 / 收起，避免双击时先重绘导致改名失效
+  let nameClickTimer = null;
+  row.addEventListener('click', (e) => {
+    if (e.target.closest('.g-actions') || e.target.closest('.g-handle')) return;
+    if (e.target.closest('.g-name, .g-name-input')) return;
+    toggleGroupExpand(g.id);
+  });
+  gname.addEventListener('click', (e) => {
+    if (e.target.closest('.g-name-input')) return;
+    if (e.detail > 1) {
+      if (nameClickTimer) { clearTimeout(nameClickTimer); nameClickTimer = null; }
+      return;
+    }
+    if (nameClickTimer) clearTimeout(nameClickTimer);
+    nameClickTimer = setTimeout(() => { nameClickTimer = null; toggleGroupExpand(g.id); }, 200);
+  });
+  gname.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (nameClickTimer) { clearTimeout(nameClickTimer); nameClickTimer = null; }
+    startGroupNameEdit(g, gname);
+  });
+  block.appendChild(row);
+  if (expanded) block.appendChild(renderGroupItemsBlock(g));
+  return block;
 }
 
 // 0.14.1：展开分组的条目列表（单条查看 / 编辑 / 删除）
@@ -665,8 +786,14 @@ function renderGroupItemsBlock(g) {
     return wrap;
   }
   for (const it of items) {
-    const row = el('div', 'group-item' + (it.locked ? ' is-locked' : ''));
+    const row = el('div', 'group-item' + (it.locked ? ' is-locked' : '') + (state.selectedItemIds.has(it.id) ? ' is-selected' : ''));
     row.dataset.itemId = it.id;
+    // 0.15.1：拖拽手柄（竖向拖动调整组内顺序；横向拖动条目或双击可删除）
+    const handle = el('span', 'gi-handle');
+    handle.setAttribute('aria-hidden', 'true');
+    handle.title = '拖动调整顺序';
+    handle.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>';
+    row.appendChild(handle);
     const main = el('div', 'gi-main');
     if (it.locked) {
       main.appendChild(el('div', 'gi-title', '🔒 加密内容'));
@@ -694,6 +821,8 @@ function renderGroupItemsBlock(g) {
     row.appendChild(acts);
     wrap.appendChild(row);
   }
+  // 提示行同时是圈选的空白起手区（pointer-events: none，事件落在 .group-items 上）
+  wrap.appendChild(el('div', 'gi-hint', '拖动手柄排序 · 横拖条目删除 · 双击名称编辑 · 拖动圈选（已选后：横拖批量删除 · 竖向拖动整批移动 · 拖到分组行移动到该组）'));
   return wrap;
 }
 
@@ -735,7 +864,7 @@ async function reloadExpandedGroupItems(extraIds = []) {
 function showItemEditDialog(item, groups) {
   return new Promise((resolve) => {
     const root = $('#dialogRoot');
-    const opts = groups.map((g) => `<option value="${esc(g.id)}"${g.id === item.groupId ? ' selected' : ''}>${esc(g.name)}${g.encrypted ? '（加密分组）' : ''}</option>`).join('');
+    const opts = flattenGroupTree(groups).map(({ group: g, depth }) => `<option value="${esc(g.id)}"${g.id === item.groupId ? ' selected' : ''}>${esc(groupOptionLabel(g, depth))}${g.encrypted ? '（加密分组）' : ''}</option>`).join('');
     root.innerHTML = `<div class="dialog-layer"><div class="dialog dialog-item" role="dialog" aria-modal="true">
       <h3>编辑收藏</h3>
       <p>修改标题、描述、标签或所属分组；保存后立即生效。</p>
@@ -821,6 +950,105 @@ async function deleteGroupItem(g, item) {
   }
 }
 
+// 0.15.1：删除条目（横拖 / 双击 / 圈选批量）——即时删除，toast 带「撤销」
+function recordLabel(rec) {
+  if (!rec) return '这条收藏';
+  if (rec.secret) return '加密内容';
+  return rec.title || rec.url || '这条收藏';
+}
+
+function updateItemSelBar() {
+  const bar = $('#itemSelBar');
+  if (!bar) return;
+  const n = state.selectedItemIds.size;
+  bar.hidden = n === 0;
+  const c = bar.querySelector('.is-count');
+  if (c) c.textContent = `已选 ${n} 条`;
+  const del = $('#itemSelDelete');
+  if (del) del.disabled = n === 0;
+}
+
+function clearItemSelection(render = false) {
+  state.selectedItemIds.clear();
+  const list = $('#groupList');
+  if (list) list.querySelectorAll('.group-item.is-selected').forEach((n) => n.classList.remove('is-selected'));
+  updateItemSelBar();
+  if (render) renderGroups();
+}
+
+async function undoDeletedItems(deleted) {
+  if (!deleted || !deleted.length) return;
+  const res = await send({ type: 'ZANGKE_RESTORE_ITEMS', items: deleted });
+  if (res && res.ok) {
+    toast(res.count > 1 ? `已恢复 ${res.count} 条收藏` : '已恢复收藏', 'ok');
+    await reloadExpandedGroupItems(deleted.map((d) => d.groupId));
+    await refreshAdmin();
+  } else {
+    toast((res && res.error) || '撤销失败', 'error');
+  }
+}
+
+async function deleteItemsWithUndo(ids) {
+  const uniq = Array.from(new Set((ids || []).filter(Boolean)));
+  if (!uniq.length) return false;
+  let res = null;
+  try {
+    res = await send({ type: 'ZANGKE_DELETE_ITEMS', ids: uniq });
+  } catch (e) { res = null; }
+  if (!res || !res.ok || !Array.isArray(res.deleted) || !res.deleted.length) {
+    toast((res && res.error) || '删除失败', 'error');
+    return false;
+  }
+  const deleted = res.deleted;
+  for (const d of deleted) state.selectedItemIds.delete(d.id);
+  updateItemSelBar();
+  const msg = deleted.length === 1 ? `已删除「${recordLabel(deleted[0])}」` : `已删除 ${deleted.length} 条收藏`;
+  toast(msg, 'ok', { actionLabel: '撤销', duration: 8000, onAction: () => undoDeletedItems(deleted) });
+  await reloadExpandedGroupItems(Array.from(new Set(deleted.map((d) => d.groupId))));
+  await refreshAdmin();
+  return true;
+}
+
+// 0.15.1：条目拖拽排序（乐观更新本地顺序后提交后台）
+async function commitGroupReorder(groupId, orderedIds) {
+  const items = state.groupItems.get(groupId) || [];
+  const byId = new Map(items.map((x) => [x.id, x]));
+  const next = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+  if (next.length !== items.length) return;
+  state.groupItems.set(groupId, next.map((it, i) => ({ ...it, order: i })));
+  renderGroups();
+  let res = null;
+  try {
+    res = await send({ type: 'ZANGKE_REORDER_ITEMS', groupId, orderedIds });
+  } catch (e) { res = null; }
+  if (!res || !res.ok) {
+    toast((res && res.error) || '排序保存失败', 'error');
+    await reloadExpandedGroupItems([groupId]);
+  }
+}
+
+// 0.15.3：把选中的收藏批量移动到另一个分组（圈选后拖到分组行 / 分组块上）
+async function moveItemsToGroup(ids, targetGid) {
+  const uniq = Array.from(new Set((ids || []).filter(Boolean)));
+  if (!uniq.length) return false;
+  let res = null;
+  try {
+    res = await send({ type: 'ZANGKE_MOVE_ITEMS', ids: uniq, groupId: targetGid });
+  } catch (e) { res = null; }
+  if (res && res.ok) {
+    const g = state.admin && state.admin.groups.find((x) => x.id === targetGid);
+    const n = res.moved || 0;
+    if (n > 0) toast(`已移动 ${n} 条收藏到「${g ? g.name : '目标分组'}」`, 'ok');
+    state.selectedItemIds.clear();
+    updateItemSelBar();
+    await reloadExpandedGroupItems([targetGid]);
+    await refreshAdmin();
+    return true;
+  }
+  toast((res && res.error) || '移动失败', 'error');
+  return false;
+}
+
 // 0.14.1：一键删除所有分组（保留默认分组，组内收藏移动到默认分组）
 async function deleteAllGroups() {
   const a = state.admin;
@@ -854,15 +1082,15 @@ async function deleteAllGroups() {
   else toast(`已删除 ${done} 个分组，收藏已移动到默认分组`, 'ok');
 }
 
-// 分组排序：拖动或上移/下移，前端先乐观重绘，后台确认后以返回状态为准
-async function applyGroupOrder(ids) {
-  const a = state.admin;
-  if (!a) return;
-  const byId = new Map(a.groups.map((g) => [g.id, g]));
-  const next = ids.map((id) => byId.get(id)).filter(Boolean);
-  if (next.length === a.groups.length) { a.groups = next; renderGroups(); }
-  const res = await send({ type: 'ZANGKE_REORDER_GROUPS', orderedIds: ids });
-  if (!res || !res.ok) { toast((res && res.error) || '调整顺序失败', 'error'); await refreshAdmin(); return false; }
+// 0.15.0：分组移动（同级排序 / 拖入成下级 / 移出顶层）统一走后台 ZANGKE_MOVE_GROUP，
+// 后台负责校验循环嵌套、加密边界与默认分组身份，再以返回状态刷新界面。
+async function applyGroupMove(payload) {
+  const res = await send({ type: 'ZANGKE_MOVE_GROUP', ...payload });
+  if (!res || !res.ok) {
+    toast((res && res.error) || '移动分组失败', 'error');
+    await refreshAdmin();
+    return false;
+  }
   await refreshAdmin();
   return true;
 }
@@ -870,20 +1098,58 @@ async function applyGroupOrder(ids) {
 async function moveGroup(id, delta) {
   const a = state.admin;
   if (!a) return;
-  const ids = a.groups.map((g) => g.id);
-  const from = ids.indexOf(id);
-  const to = from + delta;
-  if (from < 0 || to < 0 || to >= ids.length) return;
-  ids.splice(from, 1);
-  ids.splice(to, 0, id);
-  await applyGroupOrder(ids);
+  const g = a.groups.find((x) => x.id === id);
+  if (!g) return;
+  const sibs = siblingGroupsOf(g);
+  const idx = sibs.findIndex((x) => x.id === id);
+  const neighbor = sibs[idx + delta];
+  if (idx < 0 || !neighbor) return;
+  const payload = { id, parentId: g.parentId || null };
+  if (delta < 0) payload.beforeId = neighbor.id;
+  else payload.afterId = neighbor.id;
+  await applyGroupMove(payload);
+}
+
+async function moveGroupToRoot(g) {
+  await applyGroupMove({ id: g.id, parentId: null });
+}
+
+// 0.15.0：为选定分组直接建立下级分组
+async function createSubgroup(parent) {
+  const name = await showDialog({
+    title: `新建「${parent.name}」的下级分组`,
+    desc: parent.encrypted
+      ? '上级是加密分组，新分组会自动加密（未解锁时随上级一起隐藏）。分组名称 1–20 个字符。'
+      : '新分组将显示在「' + parent.name + '」的下方并缩进。分组名称 1–20 个字符。',
+    input: { maxLength: 20, placeholder: '下级分组名称' },
+    confirmText: '创建下级分组'
+  });
+  if (name == null) return;
+  const res = await send({ type: 'ZANGKE_ADD_GROUP', name, encrypted: !!parent.encrypted, parentId: parent.id });
+  if (res && res.ok) {
+    toast(`已在「${parent.name}」下创建${parent.encrypted ? '加密' : ''}分组「${res.group.name}」`, 'ok');
+    await refreshAdmin();
+  } else {
+    toast((res && res.error) || '创建失败', 'error');
+  }
 }
 
 (function bindGroupDnD() {
   const list = $('#groupList');
   if (!list) return;
   let dragId = null;
-  const clearDrop = () => list.querySelectorAll('.group-row.is-drag-over').forEach((n) => n.classList.remove('is-drag-over'));
+  let dropInfo = null; // { id, mode: 'before'|'after'|'into' }
+  const clearDrop = () => {
+    dropInfo = null;
+    list.classList.remove('is-drop-root');
+    list.querySelectorAll('.group-row.is-drop-before, .group-row.is-drop-after, .group-row.is-drop-into')
+      .forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into'));
+  };
+  const isDescendant = (ancestorId, id) => {
+    const groups = (state.admin && state.admin.groups) || [];
+    return groupDescendantIds(groups, ancestorId).has(id);
+  };
+  const dropBlocked = (targetId) => !targetId || targetId === dragId || isDescendant(dragId, targetId);
   list.addEventListener('dragstart', (e) => {
     const row = e.target.closest('.group-row[data-drag-group]');
     if (!row) return;
@@ -899,31 +1165,463 @@ async function moveGroup(id, delta) {
     list.querySelectorAll('.group-row.is-dragging').forEach((n) => n.classList.remove('is-dragging'));
   });
   list.addEventListener('dragover', (e) => {
-    const row = e.target.closest('.group-row[data-drag-group]');
-    if (!row || !dragId) return;
+    if (!dragId) return;
     e.preventDefault();
     try { e.dataTransfer.dropEffect = 'move'; } catch (err) { /* ignore */ }
-    if (row.dataset.dragGroup !== dragId) { clearDrop(); row.classList.add('is-drag-over'); }
+    const row = e.target.closest('.group-row[data-drag-group]');
+    if (!row) {
+      // 列表空白处：放到顶层末尾（把下级分组拖出时用）
+      if (dropInfo !== 'root') {
+        clearDrop();
+        dropInfo = 'root';
+        list.classList.add('is-drop-root');
+      }
+      return;
+    }
+    const targetId = row.dataset.dragGroup;
+    if (dropBlocked(targetId)) { clearDrop(); return; }
+    const rect = row.getBoundingClientRect();
+    const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+    const mode = ratio < 0.28 ? 'before' : ratio > 0.72 ? 'after' : 'into';
+    if (dropInfo && dropInfo.id === targetId && dropInfo.mode === mode) return;
+    clearDrop();
+    dropInfo = { id: targetId, mode };
+    row.classList.add('is-drop-' + mode);
   });
   list.addEventListener('drop', async (e) => {
-    const row = e.target.closest('.group-row[data-drag-group]');
-    if (!row || !dragId) return;
+    if (!dragId) return;
     e.preventDefault();
     const drag = dragId;
-    const targetId = row.dataset.dragGroup;
+    const info = dropInfo;
+    dragId = null;
     clearDrop();
     list.classList.remove('is-dragging');
     list.querySelectorAll('.group-row.is-dragging').forEach((n) => n.classList.remove('is-dragging'));
-    dragId = null;
-    if (targetId === drag) return;
-    const ids = (state.admin ? state.admin.groups : []).map((g) => g.id);
-    const from = ids.indexOf(drag);
-    const to = ids.indexOf(targetId);
-    if (from < 0 || to < 0) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, drag);
-    await applyGroupOrder(ids);
+    if (!info) return;
+    if (info === 'root') {
+      await applyGroupMove({ id: drag, parentId: null });
+      return;
+    }
+    const groups = (state.admin && state.admin.groups) || [];
+    const target = groups.find((g) => g.id === info.id);
+    if (!target || target.id === drag) return;
+    let payload;
+    if (info.mode === 'into') {
+      payload = { id: drag, parentId: target.id };
+    } else {
+      payload = { id: drag, parentId: target.parentId || null };
+      if (info.mode === 'before') payload.beforeId = target.id;
+      else payload.afterId = target.id;
+    }
+    await applyGroupMove(payload);
   });
+})();
+
+// 0.15.3：展开条目上的手势——手柄排序 / 横拖删除 / 双击名称改名 / 圈选批量（横拖批量删除、拖动批量排序、拖到分组批量移动）
+(function bindItemGestures() {
+  const list = $('#groupList');
+  if (!list) return;
+  const selBar = $('#itemSelBar');
+  if (selBar) {
+    const clearBtn = $('#itemSelClear');
+    const delBtn = $('#itemSelDelete');
+    if (clearBtn) clearBtn.addEventListener('click', () => clearItemSelection());
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      const ids = Array.from(state.selectedItemIds);
+      if (!ids.length) return;
+      const ok = await showDialog({
+        title: `删除所选的 ${ids.length} 条收藏？`,
+        desc: `将删除当前选中的 ${ids.length} 条收藏；删除后可在右下角提示条中点击「撤销」恢复。`,
+        confirmText: '删除', danger: true
+      });
+      if (!ok) return;
+      await deleteItemsWithUndo(ids);
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.selectedItemIds.size) clearItemSelection();
+  });
+
+  const SWIPE_READY = 72; // 横向拖动超过该距离松手即删除
+  const SWIPE_START = 28; // 横向移动达到该距离且纵向几乎不动，才判定为横拖删除
+  const SWIPE_BAND = 10;  // 判定横拖时允许的纵向偏移
+  const SWIPE_ABORT_Y = 18; // 横拖过程中纵向偏移超过该值 → 改判为圈选 / 整批拖动
+  let g = null; // 条目行上的手势
+  let mq = null; // 圈选
+
+  const clearSwipe = (row) => {
+    row.classList.remove('is-swiping', 'is-swipe-ready', 'is-swipe-right');
+    row.style.removeProperty('--gi-swipe');
+  };
+  const clearGroupHighlights = () => {
+    document.querySelectorAll('#groupList .group-row.is-item-drop').forEach((n) => n.classList.remove('is-item-drop'));
+  };
+  const detachRow = () => {
+    window.removeEventListener('pointermove', onRowMove, true);
+    window.removeEventListener('pointerup', onRowUp, true);
+    window.removeEventListener('pointercancel', onRowCancel, true);
+  };
+  const cleanupReorder = (st) => {
+    if (st.ghost) st.ghost.remove();
+    if (st.line) st.line.remove();
+    for (const r of st.affectedRows || []) r.classList.remove('is-reordering');
+    clearGroupHighlights();
+    document.body.classList.remove('is-gi-reordering');
+  };
+
+  // ---------- 拖动（手柄 / 已选条目）：组内批量或单条排序；已选条目还可拖到其它分组块批量移动 ----------
+  const beginReorder = (e) => {
+    g.mode = 'reorder';
+    document.body.classList.add('is-gi-reordering');
+    const rect = g.row.getBoundingClientRect();
+    const ghost = g.row.cloneNode(true);
+    ghost.classList.remove('is-reordering', 'is-swiping', 'is-swipe-ready', 'is-swipe-right', 'is-selected');
+    ghost.classList.add('gi-ghost');
+    ghost.style.width = rect.width + 'px';
+    ghost.style.height = rect.height + 'px';
+    ghost.style.left = rect.left + 'px';
+    ghost.style.top = rect.top + 'px';
+    if (g.multi && g.multi.length > 1) {
+      const badge = el('span', 'gi-ghost-badge', `${g.multi.length} 条`);
+      ghost.appendChild(badge);
+    }
+    document.body.appendChild(ghost);
+    g.ghost = ghost;
+    g.offX = g.startX - rect.left;
+    g.offY = g.startY - rect.top;
+    const affected = new Set(g.affectedRows);
+    g.rows = Array.from(g.wrap.querySelectorAll('.group-item')).filter((r) => !affected.has(r));
+    g.line = el('div', 'gi-drop-line');
+    g.line.style.display = 'none';
+    document.body.appendChild(g.line);
+    g.dropIndex = null;
+    g.dropGroupId = null;
+    for (const r of g.affectedRows) r.classList.add('is-reordering');
+    moveReorder(e);
+  };
+
+  const moveReorder = (e) => {
+    g.ghost.style.left = (e.clientX - g.offX) + 'px';
+    g.ghost.style.top = (e.clientY - g.offY) + 'px';
+    const wrapRect = g.wrap.getBoundingClientRect();
+    // 已选多条拖动时：指针移到其它分组块上 → 批量移动到该分组
+    if (g.multi) {
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      const blk = under && under.closest ? under.closest('.group-block[data-group-block]') : null;
+      const overGid = blk ? blk.dataset.groupBlock : null;
+      if (overGid && overGid !== g.groupId) {
+        g.dropGroupId = overGid;
+        g.dropIndex = null;
+        g.line.style.display = 'none';
+        const targetRow = blk.querySelector('.group-row');
+        document.querySelectorAll('#groupList .group-row.is-item-drop').forEach((n) => { if (n !== targetRow) n.classList.remove('is-item-drop'); });
+        if (targetRow) targetRow.classList.add('is-item-drop');
+        return;
+      }
+      clearGroupHighlights();
+      g.dropGroupId = null;
+      const inside = e.clientX >= wrapRect.left && e.clientX <= wrapRect.right && e.clientY >= wrapRect.top - 6 && e.clientY <= wrapRect.bottom + 6;
+      if (!inside) {
+        g.dropIndex = null;
+        g.line.style.display = 'none';
+        return;
+      }
+    }
+    let idx = g.rows.length;
+    for (let i = 0; i < g.rows.length; i++) {
+      const r = g.rows[i].getBoundingClientRect();
+      if (e.clientY < r.top + r.height / 2) { idx = i; break; }
+    }
+    g.dropIndex = idx;
+    let y;
+    if (idx < g.rows.length) y = g.rows[idx].getBoundingClientRect().top - 1;
+    else if (g.rows.length) y = g.rows[g.rows.length - 1].getBoundingClientRect().bottom - 1;
+    else y = wrapRect.top;
+    g.line.style.display = 'block';
+    g.line.style.left = wrapRect.left + 'px';
+    g.line.style.top = y + 'px';
+    g.line.style.width = wrapRect.width + 'px';
+  };
+
+  // ---------- 圈选 ----------
+  const startMarquee = (pointerId, wrap, startX, startY) => {
+    clearItemSelection();
+    const m = { pointerId, wrap, startX, startY, moved: false, box: el('div', 'gi-marquee') };
+    m.box.style.display = 'none';
+    document.body.classList.add('is-gi-selecting');
+    document.body.appendChild(m.box);
+    mq = m;
+    window.addEventListener('pointermove', onMarqueeMove, true);
+    window.addEventListener('pointerup', onMarqueeUp, true);
+    window.addEventListener('pointercancel', onMarqueeUp, true);
+  };
+
+  const onMarqueeMove = (e) => {
+    if (!mq || e.pointerId !== mq.pointerId) return;
+    const dx = e.clientX - mq.startX;
+    const dy = e.clientY - mq.startY;
+    if (!mq.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 4) return;
+    mq.moved = true;
+    e.preventDefault();
+    const r = {
+      left: Math.min(mq.startX, e.clientX), right: Math.max(mq.startX, e.clientX),
+      top: Math.min(mq.startY, e.clientY), bottom: Math.max(mq.startY, e.clientY)
+    };
+    Object.assign(mq.box.style, {
+      display: 'block', left: r.left + 'px', top: r.top + 'px',
+      width: (r.right - r.left) + 'px', height: (r.bottom - r.top) + 'px'
+    });
+    for (const row of mq.wrap.querySelectorAll('.group-item')) {
+      const rr = row.getBoundingClientRect();
+      const hit = rr.right > r.left && rr.left < r.right && rr.bottom > r.top && rr.top < r.bottom;
+      row.classList.toggle('is-selected', hit);
+      const id = row.dataset.itemId;
+      if (!id) continue;
+      if (hit) state.selectedItemIds.add(id); else state.selectedItemIds.delete(id);
+    }
+    updateItemSelBar();
+  };
+
+  const onMarqueeUp = (e) => {
+    if (!mq || (e && e.pointerId !== mq.pointerId)) return;
+    const m = mq;
+    mq = null;
+    window.removeEventListener('pointermove', onMarqueeMove, true);
+    window.removeEventListener('pointerup', onMarqueeUp, true);
+    window.removeEventListener('pointercancel', onMarqueeUp, true);
+    document.body.classList.remove('is-gi-selecting');
+    if (m.box) m.box.remove();
+    updateItemSelBar();
+  };
+
+  const onMarqueeDown = (e) => {
+    if (e.button !== 0) return;
+    const wrap = e.target.closest('.group-items');
+    if (!wrap || e.target !== wrap) return;
+    if (!wrap.querySelector('.group-item') || g || mq) return;
+    e.preventDefault();
+    startMarquee(e.pointerId, wrap, e.clientX, e.clientY);
+  };
+
+  // ---------- 条目行手势 ----------
+  const onRowDown = (e) => {
+    if (e.button !== 0) return;
+    if (g || mq) return;
+    const row = e.target.closest('.group-item');
+    if (!row) return;
+    const onHandle = !!e.target.closest('.gi-handle');
+    if (onHandle) {
+      // 手柄用于拖动排序
+    } else if (e.target.closest('.gi-actions, button, a, input, select, textarea')) {
+      return;
+    }
+    const wrap = row.closest('.group-items');
+    if (!wrap) return;
+    const groupId = wrap.dataset.groupItems;
+    const itemId = row.dataset.itemId;
+    if (!groupId || !itemId) return;
+    // 行处于「已圈选」状态 → 整批手势（横拖批量删除 / 拖动批量排序 / 拖到分组批量移动）
+    const isSelected = state.selectedItemIds.has(itemId);
+    let multi = null;
+    if (isSelected) {
+      const ids = (state.groupItems.get(groupId) || []).filter((x) => state.selectedItemIds.has(x.id)).map((x) => x.id);
+      multi = ids.length ? ids : [itemId];
+    }
+    const affectedSet = new Set(multi || [itemId]);
+    const affectedRows = Array.from(wrap.querySelectorAll('.group-item')).filter((r) => affectedSet.has(r.dataset.itemId));
+    g = {
+      mode: null, pointerId: e.pointerId, row, wrap, groupId, itemId,
+      startX: e.clientX, startY: e.clientY, fromHandle: onHandle,
+      multi, affectedRows: affectedRows.length ? affectedRows : [row]
+    };
+    window.addEventListener('pointermove', onRowMove, true);
+    window.addEventListener('pointerup', onRowUp, true);
+    window.addEventListener('pointercancel', onRowCancel, true);
+  };
+
+  const onRowMove = (e) => {
+    if (!g || e.pointerId !== g.pointerId) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (!g.mode) {
+      const ax = Math.abs(dx);
+      const ay = Math.abs(dy);
+      const max = Math.max(ax, ay);
+      if (g.fromHandle) {
+        if (max < 4) return;
+        beginReorder(e);
+        e.preventDefault();
+        return;
+      }
+      if (max < 8) return;
+      // 横拖删除：横向已达 SWIPE_START 且纵向偏移不超过 SWIPE_BAND。
+      // 判定前不抢跑（斜向 / 纵向拖动前几帧的横向分量也很小，过早按比例判定会把圈选误判成删除）。
+      if (ax >= SWIPE_START && ay <= SWIPE_BAND) {
+        g.mode = 'swipe';
+        for (const r of g.affectedRows) r.classList.add('is-swiping');
+        document.body.classList.add('is-gi-dragging');
+      } else if (ay >= 14 || ax >= SWIPE_START) {
+        // 方向已明确不是横拖：已圈选的多条 → 整批拖动（排序 / 拖到其它分组）；单条 → 圈选
+        if (g.multi) {
+          beginReorder(e);
+          e.preventDefault();
+          return;
+        }
+        const st = g;
+        g = null;
+        detachRow();
+        startMarquee(st.pointerId, st.wrap, st.startX, st.startY);
+        onMarqueeMove(e);
+        e.preventDefault();
+        return;
+      } else {
+        return; // 方向未定，继续等待
+      }
+    }
+    if (g.mode === 'swipe') {
+      e.preventDefault();
+      // 横拖途中纵向漂移过大 → 不是想删除，改判为圈选（单条）/ 整批拖动（已选多条）
+      if (Math.abs(dy) > SWIPE_ABORT_Y) {
+        for (const r of g.affectedRows) clearSwipe(r);
+        document.body.classList.remove('is-gi-dragging');
+        if (g.multi) {
+          beginReorder(e);
+          return;
+        }
+        const st = g;
+        g = null;
+        detachRow();
+        startMarquee(st.pointerId, st.wrap, st.startX, st.startY);
+        onMarqueeMove(e);
+        return;
+      }
+      const max = Math.max(110, g.row.offsetWidth * 0.5);
+      const v = Math.max(-max, Math.min(max, dx));
+      g.swipeX = v;
+      const ready = Math.abs(v) >= SWIPE_READY;
+      for (const r of g.affectedRows) {
+        r.style.setProperty('--gi-swipe', v + 'px');
+        r.classList.toggle('is-swipe-right', v > 0);
+        r.classList.toggle('is-swipe-ready', ready);
+      }
+    } else if (g.mode === 'reorder') {
+      e.preventDefault();
+      moveReorder(e);
+    }
+  };
+
+  const onRowUp = async (e) => {
+    if (!g || e.pointerId !== g.pointerId) return;
+    const st = g;
+    g = null;
+    detachRow();
+    if (st.mode === 'swipe') {
+      const ready = Math.abs(st.swipeX || 0) >= SWIPE_READY;
+      document.body.classList.remove('is-gi-dragging');
+      for (const r of st.affectedRows) clearSwipe(r);
+      if (ready) await deleteItemsWithUndo(st.multi || [st.itemId]);
+      return;
+    }
+    if (st.mode === 'reorder') {
+      const idx = st.dropIndex;
+      const targetGid = st.dropGroupId;
+      const ids = st.multi || [st.itemId];
+      cleanupReorder(st);
+      if (st.multi && targetGid) {
+        await moveItemsToGroup(ids, targetGid);
+        return;
+      }
+      if (idx == null) return;
+      const cur = (state.groupItems.get(st.groupId) || []).map((x) => x.id);
+      const movedSet = new Set(ids);
+      if (!ids.some((id) => cur.includes(id))) return;
+      const moved = cur.filter((id) => movedSet.has(id));
+      const rest = cur.filter((id) => !movedSet.has(id));
+      const at = Math.max(0, Math.min(idx, rest.length));
+      rest.splice(at, 0, ...moved);
+      if (rest.join('|') === cur.join('|')) return;
+      await commitGroupReorder(st.groupId, rest);
+    }
+  };
+
+  const onRowCancel = (e) => {
+    if (!g || e.pointerId !== g.pointerId) return;
+    const st = g;
+    g = null;
+    detachRow();
+    document.body.classList.remove('is-gi-dragging');
+    if (st.mode === 'swipe') for (const r of st.affectedRows) clearSwipe(r);
+    if (st.mode === 'reorder') cleanupReorder(st);
+  };
+
+  // ---------- 双击条目名称：行内编辑收藏名称 ----------
+  const startTitleEdit = (row) => {
+    if (!row || row.querySelector('.gi-title-input')) return;
+    if (row.classList.contains('is-locked')) { toast('解锁后才能修改名称', 'info'); return; }
+    const wrap = row.closest('.group-items');
+    const gid = wrap && wrap.dataset.groupItems;
+    const itemId = row.dataset.itemId;
+    const item = ((state.groupItems.get(gid)) || []).find((x) => x.id === itemId);
+    const titleEl = row.querySelector('.gi-title');
+    if (!item || !titleEl) return;
+    const oldTitle = item.title || '';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'gi-title-input';
+    input.maxLength = 300;
+    input.value = oldTitle;
+    input.setAttribute('aria-label', '编辑收藏名称');
+    titleEl.replaceWith(input);
+    let done = false;
+    const restore = () => {
+      if (input.parentNode) input.replaceWith(titleEl);
+    };
+    const finish = async (commit) => {
+      if (done) return;
+      done = true;
+      const next = input.value.trim();
+      if (!commit || next === oldTitle) { restore(); return; }
+      input.disabled = true;
+      if (!next) { toast('名称不能为空', 'error'); done = false; input.disabled = false; input.focus(); return; }
+      let res = null;
+      try { res = await send({ type: 'ZANGKE_UPDATE_ITEM', id: itemId, patch: { title: next } }); } catch (err) { res = null; }
+      if (res && res.ok) {
+        item.title = next;
+        titleEl.textContent = next;
+        restore();
+        toast('已修改名称', 'ok');
+        await reloadExpandedGroupItems([gid]);
+        await refreshAdmin();
+      } else {
+        toast((res && res.error) || '保存失败', 'error');
+        restore();
+      }
+    };
+    input.addEventListener('keydown', (ev) => {
+      if (ev.isComposing) return;
+      if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); finish(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+    });
+    input.addEventListener('click', (ev) => ev.stopPropagation());
+    input.addEventListener('dblclick', (ev) => ev.stopPropagation());
+    input.addEventListener('blur', () => { finish(true); });
+    setTimeout(() => { try { input.focus(); input.select(); } catch (err) { /* ignore */ } }, 20);
+  };
+
+  const onDblClick = (e) => {
+    const row = e.target.closest('.group-item');
+    if (!row) return;
+    if (e.target.closest('.gi-actions, .gi-handle, input, button, a, select, textarea')) return;
+    e.preventDefault();
+    startTitleEdit(row);
+  };
+
+  list.addEventListener('pointerdown', (e) => {
+    const row = e.target.closest('.group-item');
+    if (row) onRowDown(e);
+    else onMarqueeDown(e);
+  });
+  list.addEventListener('dblclick', onDblClick);
 })();
 
 function renderSecurity() {
@@ -1140,8 +1838,8 @@ async function toggleGroupEncryption(g) {
     return;
   }
   const desc = want
-    ? `组内 ${g.count} 条收藏将全部加密保存，锁定后不可见。`
-    : `组内 ${g.count} 条加密收藏将解密为普通条目。`;
+    ? `组内 ${g.count} 条收藏将全部加密保存，锁定后不可见。${(() => { const n = groupDescendantIds(state.admin.groups, g.id).size; return n ? `其下 ${n} 个下级分组会一并加密。` : ''; })()}`
+    : `组内 ${g.count} 条加密收藏将解密为普通条目。${(() => { const n = groupDescendantIds(state.admin.groups, g.id).size; return n ? `其下 ${n} 个下级分组会一并解密。` : ''; })()}`;
   const ok = await showDialog({
     title: want ? `加密分组「${g.name}」？` : `取消分组「${g.name}」的加密？`,
     desc,
@@ -1169,11 +1867,13 @@ async function renameGroup(g) {
 
 async function deleteGroup(g) {
   const isDefault = g.id === 'default';
+  const childCount = groupDescendantIds(state.admin.groups, g.id).size;
+  const childNote = childCount ? `它的 ${childCount} 个下级分组不会被删除，会提升到上一级。` : '';
   const ok = await showDialog({
     title: `删除分组「${g.name}」？`,
     desc: isDefault
-      ? `这是默认分组：组内 ${g.count} 条收藏会移动到另一个普通分组（它就是新的默认分组），收藏本身不会被删除。`
-      : `组内 ${g.count} 条收藏会移动到默认分组，收藏本身不会被删除。`,
+      ? `这是默认分组：组内 ${g.count} 条收藏会移动到另一个普通分组（它就是新的默认分组），收藏本身不会被删除。${childNote}`
+      : `组内 ${g.count} 条收藏会移动到默认分组，收藏本身不会被删除。${childNote}`,
     confirmText: '删除分组', danger: true
   });
   if (!ok) return;
@@ -1920,8 +2620,8 @@ async function onImportFileChange(e) {
 // ---------------------------------------------------------------------------
 // 浏览器收藏夹（书签）双向同步
 // ---------------------------------------------------------------------------
-function bmResult(text) {
-  const box = $('#bmResult');
+function bmResult(text, sel = '#bmResult') {
+  const box = $(sel);
   if (!box) return;
   box.textContent = text;
   box.hidden = !text;
@@ -1942,13 +2642,13 @@ async function onBmExport(mode) {
   if (badge) { badge.className = 'badge badge-indigo'; badge.innerHTML = '<span class="badge-dot"></span>导出中…'; }
   try {
     const res = await send({ type: 'ZANGKE_BOOKMARK_EXPORT', mode });
-    if (!res || !res.ok) { bmResult('导出失败：' + ((res && res.error) || '未知错误')); toast('导出失败', 'error'); return; }
+    if (!res || !res.ok) { bmResult('导出失败：' + ((res && res.error) || '未知错误'), '#bmExportResult'); toast('导出失败', 'error'); return; }
     const lines = [`已${mode === 'replace' ? '替换' : '合并'}导出到「其他收藏夹 → 藏」：写入 ${res.added} 条，跳过 ${res.skipped} 条（重复）`];
     if (res.secretSkipped) lines.push(`另有 ${res.secretSkipped} 条加密条目未导出（书签不加密）`);
-    bmResult(lines.join('；') + '。');
+    bmResult(lines.join('；') + '。', '#bmExportResult');
     toast(`已导出 ${res.added} 条收藏到浏览器收藏夹`, 'ok');
   } catch (e) {
-    bmResult('导出失败：' + ((e && e.message) || e));
+    bmResult('导出失败：' + ((e && e.message) || e), '#bmExportResult');
     toast('导出失败', 'error');
   } finally {
     btns.forEach((b) => { b.disabled = false; });
@@ -2052,7 +2752,7 @@ async function runLinkImport(text) {
     }
     const gid = await showChoiceDialog({
       title: '选择目标分组',
-      choices: plainGroups.map((g) => ({ value: g.id, label: `${g.name}（${g.count} 条）` }))
+      choices: flattenGroupTree(plainGroups).map(({ group: g, depth }) => ({ value: g.id, label: `${groupOptionLabel(g, depth)}（${g.count} 条）` }))
     });
     if (gid == null) return;
     targetGroupId = gid;
@@ -2134,7 +2834,7 @@ function startLoops() {
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg || typeof msg.type !== 'string') return;
-    if (msg.type === 'ZANGKE_DATA_CHANGED') scheduleAutoSync(750);
+    if (msg.type === 'ZANGKE_DATA_CHANGED') { refreshAdmin(); scheduleAutoSync(750); }
     if (msg.type === 'ZANGKE_LOCKED') refreshAdmin();
     if (msg.type === 'ZANGKE_BOOKMARK_ENRICH') {
       const done = Number(msg.done) || 0;

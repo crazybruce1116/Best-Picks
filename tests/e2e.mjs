@@ -1307,6 +1307,11 @@ try {
     const folder = await chrome.bookmarks.create({ title: '编程学习', parentId: otherId });
     await chrome.bookmarks.create({ title: 'GitHub 项目', url: 'https://github.com/zangke/demo', parentId: folder.id });
     await chrome.bookmarks.create({ title: '少数派文章', url: 'https://sspai.com/post/import-test', parentId: folder.id });
+    // 0.15.5：嵌套子文件夹 → 应还原为下级分组（保留父子层级）
+    const sub = await chrome.bookmarks.create({ title: '前端', parentId: folder.id });
+    await chrome.bookmarks.create({ title: 'MDN 文档', url: 'https://developer.mozilla.org/zh-CN/', parentId: sub.id });
+    const sub2 = await chrome.bookmarks.create({ title: '框架', parentId: sub.id });
+    await chrome.bookmarks.create({ title: 'React 文档', url: 'https://react.dev/learn', parentId: sub2.id });
     await chrome.bookmarks.create({ title: '随手一藏', url: 'https://example.com/bookmark-loose', parentId: otherId });
   });
   const bmImp = await sw.evaluate(async () => globalThis.__zk.handleMessage({ type: 'ZANGKE_BOOKMARK_IMPORT', mode: 'merge' }));
@@ -1318,7 +1323,29 @@ try {
   const itemsAfterImp = await rawItems();
   assert.equal(itemsAfterImp.filter((i) => i.groupId === studyGroup.id).length, 2, '文件夹内书签应归入对应分组');
   assert.ok(itemsAfterImp.some((i) => i.groupId === 'default' && i.url === 'https://example.com/bookmark-loose'), '无文件夹的书签应落入默认分组');
-  ok('导入：书签文件夹层级还原成分组，结构保留', `新增 ${bmImp.added}、分组 ${bmImp.groupsCreated}`);
+  // 0.15.5：嵌套文件夹 → 多级分组（parentId 保留父子层级，不再压平成「编程学习 / 前端」一个分组名）
+  const feGroup = stGroups.find((g) => g.name === '前端');
+  const fwGroup = stGroups.find((g) => g.name === '框架');
+  assert.ok(feGroup && feGroup.parentId === studyGroup.id, `二级文件夹应成为编程学习的下级分组：${JSON.stringify(stGroups.map((g) => ({ n: g.name, p: g.parentId || null })))}`);
+  assert.ok(fwGroup && fwGroup.parentId === feGroup.id, '三级文件夹应成为「前端」的下级分组');
+  assert.ok(!stGroups.some((g) => /\//.test(g.name)), `不应再生成「A / B」拼接名分组：${stGroups.map((g) => g.name).join('|')}`);
+  assert.equal(itemsAfterImp.filter((i) => i.groupId === feGroup.id).map((i) => i.url)[0], 'https://developer.mozilla.org/zh-CN/', '二级文件夹里的书签应归入二级分组');
+  assert.equal(itemsAfterImp.filter((i) => i.groupId === fwGroup.id).map((i) => i.url)[0], 'https://react.dev/learn', '三级文件夹里的书签应归入三级分组');
+  ok('导入：书签文件夹多级层级还原为父子分组（parentId 保留）', `新增 ${bmImp.added}、分组 ${bmImp.groupsCreated} · 编程学习 → 前端 → 框架`);
+
+  // 4b) 导出保留分组层级：子分组写成父分组文件夹下的子文件夹（用替换导出整体重建，避免合并模式按全书签去重跳过已存在网址）
+  const bmExpNested = await bmExport('replace');
+  assert.ok(bmExpNested.ok, `嵌套导出应成功：${JSON.stringify(bmExpNested)}`);
+  const bmTreeNested = await sw.evaluate(async () => chrome.bookmarks.getTree());
+  const rootNested = findNode(bmTreeNested, (n) => n.title === '上上签' && !n.url);
+  const studyFolder = rootNested && (rootNested.children || []).find((n) => n.title === '编程学习' && !n.url);
+  const feFolder = studyFolder && (studyFolder.children || []).find((n) => n.title === '前端' && !n.url);
+  const fwFolder = feFolder && (feFolder.children || []).find((n) => n.title === '框架' && !n.url);
+  assert.ok(studyFolder, '导出应有顶层文件夹「编程学习」');
+  assert.ok(feFolder, '「前端」应写成「编程学习」文件夹下的子文件夹（保留层级）');
+  assert.ok(fwFolder && (fwFolder.children || []).some((n) => n.url === 'https://react.dev/learn'), '「框架」应是「前端」下的子文件夹并含对应书签');
+  assert.ok((feFolder.children || []).some((n) => n.url === 'https://developer.mozilla.org/zh-CN/'), '二级分组里的书签应写入二级文件夹');
+  ok('导出：分组层级写成嵌套文件夹（父分组 → 子分组 → 孙分组）');
 
   // 5) 导入后自动补全：标签按网址生成（GitHub → GitHub 标签），缩略图为 data URL
   let enriched = [];
@@ -1573,30 +1600,60 @@ try {
   assert.ok(sideDrag.every((x) => /可拖动排序/.test(x.title)), `侧栏分组项应带拖动提示：${JSON.stringify(sideDrag.map((x) => x.title))}`);
 
   // 真实鼠标拖拽：把最后一个分组拖到第一个分组上，顺序应被持久化
-  const sideNamesBefore = await page.evaluate(() => {
+  // 0.15.5：侧栏现在含多级分组（书签导入会生成子分组行），此用例只针对顶层分组的同级排序
+  const TOP_ROW = '#zkSideList .zk-side-group[data-depth="0"] > .zk-side-grow > .zk-side-item[data-drag-group]';
+  const sideNamesBefore = await page.evaluate((sel) => {
     const root = document.querySelector('#zangke-drawer-root').shadowRoot;
-    return Array.from(root.querySelectorAll('#zkSideList .zk-side-item[data-drag-group]')).map((n) => n.querySelector('.zk-side-name').textContent);
+    return Array.from(root.querySelectorAll(sel)).map((n) => n.querySelector('.zk-side-name').textContent);
+  }, TOP_ROW);
+  // 先让侧栏滚动到首行与最后一行尽可能同时可见，再取坐标（滚动位置变化会让旧坐标失效）
+  const scrollInfo = await page.evaluate(() => {
+    const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+    const sl = root.querySelector('#zkSideList');
+    sl.scrollTop = 0;
+    const rows = root.querySelectorAll('#zkSideList .zk-side-item[data-drag-group]');
+    const first = rows[0].getBoundingClientRect(), last = rows[rows.length - 1].getBoundingClientRect();
+    const sr = sl.getBoundingClientRect();
+    return { firstTop: Math.round(first.top), lastBottom: Math.round(last.bottom), viewTop: Math.round(sr.top), viewBottom: Math.round(sr.bottom), scrollTop: sl.scrollTop, sh: sl.scrollHeight, h: sl.clientHeight };
   });
-  const dragLast = page.locator('#zkSideList .zk-side-item[data-drag-group]').last();
-  const dropFirst = page.locator('#zkSideList .zk-side-item[data-drag-group]').first();
+  const dragLast = page.locator(TOP_ROW).last();
+  const dropFirst = page.locator(TOP_ROW).first();
   const boxLast = await dragLast.boundingBox();
   const boxFirst = await dropFirst.boundingBox();
   if (boxLast && boxFirst) {
     await page.mouse.move(boxLast.x + boxLast.width / 2, boxLast.y + boxLast.height / 2);
+    await wait(60);
     await page.mouse.down();
-    await page.mouse.move(boxFirst.x + boxFirst.width / 2, boxFirst.y + boxFirst.height / 2, { steps: 12 });
-    await wait(160);
+    await wait(90);
+    // 0.15.0：拖到分组行中间 = 成为它的下级；拖到行上边缘 = 插入到它前面（同级排序）
+    // 逐帧移动并留出间隔，确保 dragover 在落点触发（过快时浏览器会合并事件）
+    {
+      const sx = boxLast.x + boxLast.width / 2, sy = boxLast.y + boxLast.height / 2;
+      const tx = boxFirst.x + boxFirst.width / 2, ty = boxFirst.y + 3;
+      for (let i = 1; i <= 16; i++) {
+        await page.mouse.move(sx + (tx - sx) * i / 16, sy + (ty - sy) * i / 16);
+        await wait(22);
+      }
+      // 末尾在落点附近微移，确保最后一次 dragover 命中最终目标（真实鼠标事件可能被合并）
+      await page.mouse.move(tx + 1, ty);
+      await wait(60);
+      await page.mouse.move(tx, ty);
+    }
+    await wait(220);
     const overMark = await page.evaluate(() => {
       const root = document.querySelector('#zangke-drawer-root').shadowRoot;
-      return { over: root.querySelectorAll('#zkSideList .zk-side-item.is-drag-over').length, dragging: root.querySelectorAll('#zkSideList .zk-side-item.is-dragging').length };
+      return {
+        over: root.querySelectorAll('#zkSideList .zk-side-item.is-drop-before, #zkSideList .zk-side-item.is-drop-after, #zkSideList .zk-side-item.is-drop-into').length,
+        dragging: root.querySelectorAll('#zkSideList .zk-side-item.is-dragging').length
+      };
     });
     await page.mouse.up();
     await wait(1200);
-    const sideNamesAfter = await page.evaluate(() => {
+    const sideNamesAfter = await page.evaluate((sel) => {
       const root = document.querySelector('#zangke-drawer-root').shadowRoot;
-      return Array.from(root.querySelectorAll('#zkSideList .zk-side-item[data-drag-group]')).map((n) => n.querySelector('.zk-side-name').textContent);
-    });
-    assert.equal(sideNamesAfter[0], sideNamesBefore[sideNamesBefore.length - 1], `拖到最前的分组应排在首位：${sideNamesBefore.join('|')} → ${sideNamesAfter.join('|')}`);
+      return Array.from(root.querySelectorAll(sel)).map((n) => n.querySelector('.zk-side-name').textContent);
+    }, TOP_ROW);
+    assert.equal(sideNamesAfter[0], sideNamesBefore[sideNamesBefore.length - 1], `拖到最前的分组应排在首位：${sideNamesBefore.join('|')} → ${sideNamesAfter.join('|')}；over=${JSON.stringify(overMark)}；scroll=${JSON.stringify(scrollInfo)}`);
     const persisted = await sw.evaluate(async () => (await globalThis.__zk.buildState()).groups.map((g) => g.name));
     assert.equal(persisted[0], sideNamesBefore[sideNamesBefore.length - 1], `顺序应持久化：${persisted.join('|')}`);
     ok('侧栏拖拽：真实鼠标拖动分组调整顺序', `${sideNamesBefore.join(' · ')} → ${sideNamesAfter.join(' · ')}${overMark.over ? '（有落点高亮）' : ''}`);
@@ -2103,6 +2160,714 @@ try {
   await options.waitForFunction(() => /没有可删除的分组/.test(document.querySelector('#toastRoot').innerText), null, { timeout: 4000 });
   assert.equal(await options.locator('#dlgOk').count(), 0, '没有可删除分组时不应弹出确认框');
   ok('再次点击一键删除：提示没有可删除的分组（默认分组保留）');
+
+
+  // ===================== 0.15.1：分组条目手势（拖拽排序 / 横拖删除 / 双击删除 / 圈选批量删除） =====================
+  section('分组条目手势：拖拽排序、横拖删除、双击改名、圈选批量删除（0.15.2）');
+  {
+    const prep = await sw.evaluate(async () => {
+      const add = await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD_GROUP', name: '手势测试组' });
+      const gid = add.state.groups.find((g) => g.name === '手势测试组').id;
+      for (const name of ['手势A', '手势B', '手势C', '手势D']) {
+        await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD', payload: { url: `https://example.com/gest-${name}`, title: name, groupId: gid } });
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return { gid };
+    });
+    await options.bringToFront();
+    await options.locator('.nav-item[data-section="groups"]').click();
+    await options.waitForSelector(`#groupList .group-block[data-group-block="${prep.gid}"] .g-name`, { timeout: 8000 });
+    await options.locator(`#groupList .group-block[data-group-block="${prep.gid}"] .g-name`).click();
+    await options.waitForSelector(`#groupList .group-items[data-group-items="${prep.gid}"] .group-item`, { timeout: 8000 });
+    await wait(300);
+
+    const gid = prep.gid;
+    const gTitles = async () => options.evaluate((gid) => Array.from(document.querySelectorAll(`#groupList .group-items[data-group-items="${gid}"] .group-item .gi-title`)).map((n) => n.textContent), gid);
+    const gBox = async (title) => options.evaluate(({ gid, title }) => {
+      const row = Array.from(document.querySelectorAll(`#groupList .group-items[data-group-items="${gid}"] .group-item`)).find((r) => (r.querySelector('.gi-title') || {}).textContent === title);
+      if (!row) return null;
+      row.scrollIntoView({ block: 'nearest' });
+      const r = row.getBoundingClientRect();
+      const h = row.querySelector('.gi-handle').getBoundingClientRect();
+      const t = row.querySelector('.gi-title').getBoundingClientRect();
+      return { handle: { x: h.x + h.width / 2, y: h.y + h.height / 2 }, title: { x: t.x + Math.min(40, t.width / 2), y: t.y + t.height / 2 }, top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    }, { gid, title });
+
+    // ① 条目带拖拽手柄与提示行
+    const struct = await options.evaluate((gid) => {
+      const wrap = document.querySelector(`#groupList .group-items[data-group-items="${gid}"]`);
+      return { items: wrap.querySelectorAll('.group-item').length, handles: wrap.querySelectorAll('.group-item .gi-handle').length, hint: !!wrap.querySelector('.gi-hint') };
+    }, gid);
+    assert.ok(struct.items === 4 && struct.handles === 4 && struct.hint, `条目行应带拖拽手柄与提示行：${JSON.stringify(struct)}`);
+    let gOrder = await gTitles();
+    assert.deepEqual(gOrder, ['手势D', '手势C', '手势B', '手势A'], '初始应新收藏在上');
+    ok('条目行新增拖拽手柄与手势提示行', gOrder.join(' · '));
+
+    // ② 拖拽手柄：把最后一条拖到最前 → 顺序持久化
+    {
+      const from = await gBox('手势A');
+      const to = await gBox('手势D');
+      await options.mouse.move(from.handle.x, from.handle.y);
+      await wait(40);
+      await options.mouse.down();
+      const ty = to.top + 4;
+      for (let i = 1; i <= 14; i++) {
+        await options.mouse.move(from.handle.x, from.handle.y + (ty - from.handle.y) * i / 14);
+        await wait(20);
+      }
+      await wait(100);
+      const mid = await options.evaluate(() => ({ ghost: document.querySelectorAll('.gi-ghost').length, line: document.querySelectorAll('.gi-drop-line').length }));
+      assert.ok(mid.ghost === 1 && mid.line === 1, `拖拽排序应显示浮层与插入指示线：${JSON.stringify(mid)}`);
+      await options.mouse.up();
+      await wait(900);
+      gOrder = await gTitles();
+      assert.equal(gOrder[0], '手势A', `拖拽后手势A应在首位：${gOrder.join('|')}`);
+      const persisted = await sw.evaluate(async (gid) => (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: gid })).items.map((i) => i.title), gid);
+      assert.equal(persisted[0], '手势A', `排序应持久化到后台：${persisted.join('|')}`);
+      ok('条目拖拽排序：真实鼠标拖动调整组内顺序并持久化', gOrder.join(' · '));
+    }
+
+    // ③ 横拖删除 → 撤销
+    {
+      const row = await gBox('手势C');
+      await options.mouse.move(row.title.x, row.title.y);
+      await wait(40);
+      await options.mouse.down();
+      for (let i = 1; i <= 12; i++) {
+        await options.mouse.move(row.title.x - 110 * i / 12, row.title.y);
+        await wait(20);
+      }
+      await wait(100);
+      const ready = await options.evaluate((gid) => {
+        const r = Array.from(document.querySelectorAll(`#groupList .group-items[data-group-items="${gid}"] .group-item`)).find((x) => (x.querySelector('.gi-title') || {}).textContent === '手势C');
+        return r ? r.classList.contains('is-swipe-ready') : false;
+      }, gid);
+      assert.ok(ready, '横拖超过阈值应进入可删除高亮');
+      await options.mouse.up();
+      await wait(1100);
+      gOrder = await gTitles();
+      assert.ok(!gOrder.includes('手势C'), `横拖松手应删除该条目：${gOrder.join('|')}`);
+      const toastTxt = await options.locator('.toast.is-ok').last().innerText();
+      assert.ok(/手势C/.test(toastTxt) && /撤销/.test(toastTxt), `删除提示应带撤销：${toastTxt}`);
+      await options.locator('.toast.is-ok .toast-action').last().click();
+      await wait(1200);
+      gOrder = await gTitles();
+      assert.ok(gOrder.includes('手势C') && gOrder.length === 4, `撤销应恢复条目：${gOrder.join('|')}`);
+      ok('条目横拖删除：横向拖动超过阈值松手删除，toast 撤销恢复');
+    }
+
+    // ④ 双击条目名称 → 行内改名（Enter 保存 / Esc 取消），不会删除条目
+    {
+      const row = await gBox('手势B');
+      await options.mouse.dblclick(row.title.x, row.title.y);
+      await wait(300);
+      const editInfo = await options.evaluate((gid) => {
+        const wrap = document.querySelector(`#groupList .group-items[data-group-items="${gid}"]`);
+        const inp = wrap.querySelector('.gi-title-input');
+        return { exists: !!inp, value: inp ? inp.value : null, focused: inp ? document.activeElement === inp : false, items: wrap.querySelectorAll('.group-item').length };
+      }, gid);
+      assert.ok(editInfo.exists && editInfo.value === '手势B' && editInfo.focused, `双击名称应出现行内编辑输入框并带出原名：${JSON.stringify(editInfo)}`);
+      assert.equal(editInfo.items, 4, '双击不应删除条目');
+      await options.locator('.gi-title-input').fill('手势B改名');
+      await options.locator('.gi-title-input').press('Enter');
+      await wait(1000);
+      gOrder = await gTitles();
+      assert.ok(gOrder.includes('手势B改名') && !gOrder.includes('手势B') && gOrder.length === 4, `回车后应保存新名称且条目仍在：${gOrder.join('|')}`);
+      assert.equal(await options.locator('.gi-title-input').count(), 0, '保存后输入框应关闭');
+      // Esc 取消改名
+      const rowA = await gBox('手势A');
+      await options.mouse.dblclick(rowA.title.x, rowA.title.y);
+      await wait(250);
+      await options.locator('.gi-title-input').fill('不应保存');
+      await options.locator('.gi-title-input').press('Escape');
+      await wait(500);
+      gOrder = await gTitles();
+      assert.ok(gOrder.includes('手势A') && !gOrder.includes('不应保存'), `Esc 应取消改名：${gOrder.join('|')}`);
+      ok('条目双击名称：行内改名，Enter 保存 / Esc 取消（不再误删）', gOrder.join(' · '));
+    }
+
+    // ⑤ 从条目上纵向拖动圈选多条（不会误触发横拖删除）→ 批量删除 → 撤销
+    {
+      const rowD = await gBox('手势D');
+      const geo = await options.evaluate((gid) => {
+        const wrap = document.querySelector(`#groupList .group-items[data-group-items="${gid}"]`);
+        const rows = Array.from(wrap.querySelectorAll('.group-item')).map((r) => r.getBoundingClientRect().bottom);
+        return { lastBottom: Math.max(...rows) };
+      }, gid);
+      const sx = rowD.title.x, sy = rowD.title.y;
+      const ex = sx - 130, ey = geo.lastBottom + 6;
+      await options.mouse.move(sx, sy);
+      await wait(40);
+      await options.mouse.down();
+      for (let i = 1; i <= 14; i++) {
+        await options.mouse.move(sx + (ex - sx) * i / 14, sy + (ey - sy) * i / 14);
+        await wait(22);
+      }
+      await wait(120);
+      const mq = await options.evaluate((gid) => {
+        const wrap = document.querySelector(`#groupList .group-items[data-group-items="${gid}"]`);
+        const bar = document.querySelector('#itemSelBar');
+        return {
+          marquee: document.querySelectorAll('.gi-marquee').length,
+          swiping: wrap.querySelectorAll('.group-item.is-swiping').length,
+          selected: Array.from(wrap.querySelectorAll('.group-item.is-selected .gi-title')).map((n) => n.textContent),
+          barHidden: bar.hidden,
+          count: bar.querySelector('.is-count').textContent
+        };
+      }, gid);
+      assert.ok(mq.marquee === 1 && mq.swiping === 0, `条目上纵向拖动应拉出选择框而不是横拖删除：${JSON.stringify(mq)}`);
+      assert.deepEqual(mq.selected, ['手势D', '手势C', '手势B改名'], `应圈住第 2~4 条：${JSON.stringify(mq.selected)}`);
+      assert.ok(mq.barHidden === false && /已选 3 条/.test(mq.count), `圈选后应显示批量操作条：${JSON.stringify(mq)}`);
+      await options.mouse.up();
+      await wait(250);
+      await options.locator('#itemSelDelete').click();
+      await options.waitForSelector('#dlgOk', { timeout: 5000 });
+      await options.locator('#dlgOk').click();
+      await wait(1300);
+      gOrder = await gTitles();
+      assert.deepEqual(gOrder, ['手势A'], `批量删除后应只剩未选中的条目：${gOrder.join('|')}`);
+      const bToast = await options.locator('.toast.is-ok').last().innerText();
+      assert.ok(/已删除 3 条收藏/.test(bToast), `批量删除提示应显示数量：${bToast}`);
+      assert.equal(await options.evaluate(() => document.querySelector('#itemSelBar').hidden), true, '删除后批量操作条应隐藏');
+      await options.locator('.toast.is-ok .toast-action').last().click();
+      await wait(1300);
+      gOrder = await gTitles();
+      assert.ok(gOrder.length === 4, `撤销应恢复全部 4 条：${gOrder.join('|')}`);
+      ok('圈选批量删除：在条目上纵向拖动圈选 3 条 → 删除所选 → 撤销恢复');
+    }
+
+    // ⑤b 列表下方空白处拖动同样可以圈选全部 → 取消选择
+    {
+      const geo = await options.evaluate((gid) => {
+        const wrap = document.querySelector(`#groupList .group-items[data-group-items="${gid}"]`);
+        wrap.scrollIntoView({ block: 'center' });
+        const hint = wrap.querySelector('.gi-hint').getBoundingClientRect();
+        const first = wrap.querySelector('.group-item').getBoundingClientRect();
+        const wr = wrap.getBoundingClientRect();
+        return { hint: { x: hint.x + 40, y: hint.y + hint.height / 2 }, firstTop: first.top, wrap: { left: wr.left, right: wr.right } };
+      }, gid);
+      const sx = geo.wrap.right - 160, sy = geo.hint.y;
+      const ex = geo.wrap.left + 20, ey = geo.firstTop + 4;
+      await options.mouse.move(sx, sy);
+      await wait(40);
+      await options.mouse.down();
+      for (let i = 1; i <= 16; i++) {
+        await options.mouse.move(sx + (ex - sx) * i / 16, sy + (ey - sy) * i / 16);
+        await wait(22);
+      }
+      await wait(100);
+      const cnt = await options.evaluate((gid) => ({
+        selected: document.querySelectorAll(`#groupList .group-items[data-group-items="${gid}"] .group-item.is-selected`).length,
+        text: document.querySelector('#itemSelBar .is-count').textContent
+      }), gid);
+      assert.ok(cnt.selected === 4 && /已选 4 条/.test(cnt.text), `空白处拖动应圈选全部 4 条：${JSON.stringify(cnt)}`);
+      await options.mouse.up();
+      await wait(200);
+      await options.locator('#itemSelClear').click();
+      await wait(250);
+      const cleared = await options.evaluate((gid) => ({
+        selected: document.querySelectorAll(`#groupList .group-items[data-group-items="${gid}"] .group-item.is-selected`).length,
+        barHidden: document.querySelector('#itemSelBar').hidden
+      }), gid);
+      assert.ok(cleared.selected === 0 && cleared.barHidden === true, `取消选择应清空选中并隐藏操作条：${JSON.stringify(cleared)}`);
+      ok('圈选：列表下方空白处拖动可圈选全部，取消选择清空');
+    }
+
+    // ⑥ 批量删除 / 恢复 API：直接走消息验证
+    {
+      const api = await sw.evaluate(async (gid) => {
+        const list = (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: gid })).items;
+        const ids = list.slice(0, 2).map((i) => i.id);
+        const del = await globalThis.__zk.handleMessage({ type: 'ZANGKE_DELETE_ITEMS', ids });
+        const afterDel = (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: gid })).items.length;
+        const undo = await globalThis.__zk.handleMessage({ type: 'ZANGKE_RESTORE_ITEMS', items: del.deleted });
+        const afterUndo = (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: gid })).items.length;
+        return { deleted: del.deleted.length, afterDel, restored: undo.count, afterUndo };
+      }, gid);
+      assert.deepEqual(api, { deleted: 2, afterDel: 2, restored: 2, afterUndo: 4 }, `批量删除 / 恢复接口应正确：${JSON.stringify(api)}`);
+      ok('批量删除与撤销恢复接口：DELETE_ITEMS / RESTORE_ITEMS');
+    }
+  }
+
+  // ===================== 0.15.3：已选条目批量手势（横拖批量删除 / 批量移动位置 / 拖到分组批量移动）+ 双击分组名改名 =====================
+  section('已选条目批量手势（横拖批量删除 / 批量移动位置 / 拖到分组）与双击分组名改名（0.15.3）');
+  {
+    const prep = await sw.evaluate(async () => {
+      const a = await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD_GROUP', name: '批量测试组' });
+      const src = a.state.groups.find((g) => g.name === '批量测试组').id;
+      for (const name of ['批量A', '批量B', '批量C', '批量D']) {
+        await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD', payload: { url: `https://example.com/batch-${name}`, title: name, groupId: src } });
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const b = await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD_GROUP', name: '批量目标组' });
+      const dst = b.state.groups.find((g) => g.name === '批量目标组').id;
+      return { src, dst };
+    });
+    const src = prep.src, dst = prep.dst;
+    await options.bringToFront();
+    await options.waitForSelector(`#groupList .group-block[data-group-block="${src}"] .g-name`, { timeout: 8000 });
+    // 把源分组滚到视口上方，展开后的条目与下方的目标分组行同时可见
+    await options.evaluate((src) => {
+      const blk = document.querySelector(`#groupList .group-block[data-group-block="${src}"]`);
+      window.scrollBy(0, blk.getBoundingClientRect().top - 110);
+    }, src);
+    await options.locator(`#groupList .group-block[data-group-block="${src}"] .g-name`).click();
+    await options.waitForSelector(`#groupList .group-items[data-group-items="${src}"] .group-item`, { timeout: 8000 });
+    await wait(350);
+
+    const bTitles = async (group = src) => options.evaluate((group) => Array.from(document.querySelectorAll(`#groupList .group-items[data-group-items="${group}"] .group-item .gi-title`)).map((n) => n.textContent), group);
+    const bRow = async (title, group = src) => options.evaluate(({ group, title }) => {
+      const wrap = document.querySelector(`#groupList .group-items[data-group-items="${group}"]`);
+      const row = Array.from(wrap.querySelectorAll('.group-item')).find((r) => (r.querySelector('.gi-title') || {}).textContent === title);
+      if (!row) return null;
+      const r = row.getBoundingClientRect();
+      const t = row.querySelector('.gi-title').getBoundingClientRect();
+      const wr = wrap.getBoundingClientRect();
+      return { title: { x: t.x + Math.min(40, t.width / 2), y: t.y + t.height / 2 }, bottom: r.bottom, wrap: { left: wr.left, right: wr.right, top: wr.top, bottom: wr.bottom } };
+    }, { group, title });
+    const bSel = async (group = src) => options.evaluate((group) => {
+      const wrap = document.querySelector(`#groupList .group-items[data-group-items="${group}"]`);
+      const bar = document.querySelector('#itemSelBar');
+      return {
+        selected: Array.from(wrap.querySelectorAll('.group-item.is-selected .gi-title')).map((n) => n.textContent),
+        swiping: wrap.querySelectorAll('.group-item.is-swiping').length,
+        swipeReady: wrap.querySelectorAll('.group-item.is-swipe-ready').length,
+        barHidden: bar.hidden,
+        count: bar.querySelector('.is-count').textContent,
+        dropGroups: Array.from(document.querySelectorAll('#groupList .group-row.is-item-drop .g-name')).map((n) => n.textContent)
+      };
+    }, group);
+    const bDrag = async (sx, sy, ex, ey, steps = 12) => {
+      await options.mouse.move(sx, sy);
+      await wait(40);
+      await options.mouse.down();
+      for (let i = 1; i <= steps; i++) { await options.mouse.move(sx + (ex - sx) * i / steps, sy + (ey - sy) * i / steps); await wait(22); }
+      await wait(110);
+    };
+    // 从 fromTitle 行标题处斜向下拖到 toTitle 行底边内 → 圈选连续若干行
+    const marquee = async (fromTitle, toTitle) => {
+      const a = await bRow(fromTitle);
+      const b = await bRow(toTitle);
+      await bDrag(a.title.x, a.title.y, a.title.x - 130, b.bottom - 3);
+      const info = await bSel();
+      await options.mouse.up();
+      await wait(240);
+      return info;
+    };
+
+    let order = await bTitles();
+    assert.deepEqual(order, ['批量D', '批量C', '批量B', '批量A'], `批量测试组初始顺序应为新收藏在上：${order.join('|')}`);
+
+    // ① 圈选两条 → 横拖批量删除 → toast 撤销恢复
+    {
+      const info = await marquee('批量D', '批量C');
+      assert.deepEqual(info.selected, ['批量D', '批量C'], `应圈选前两条：${JSON.stringify(info.selected)}`);
+      assert.ok(info.barHidden === false && /已选 2 条/.test(info.count), `圈选后应显示已选 2 条：${JSON.stringify(info)}`);
+      const r = await bRow('批量D');
+      await bDrag(r.title.x, r.title.y, r.title.x - 115, r.title.y);
+      const mid = await bSel();
+      assert.ok(mid.swiping === 2 && mid.swipeReady === 2, `已选中的两行应一起进入横拖可删除状态：${JSON.stringify(mid)}`);
+      await options.mouse.up();
+      await wait(1100);
+      order = await bTitles();
+      assert.deepEqual(order, ['批量B', '批量A'], `横拖松手应批量删除所选的 2 条：${order.join('|')}`);
+      const t = await options.locator('.toast.is-ok').last().innerText();
+      assert.ok(/已删除 2 条收藏/.test(t) && /撤销/.test(t), `批量删除提示应显示已删除 2 条并带撤销：${t}`);
+      await options.locator('.toast.is-ok .toast-action').last().click();
+      await wait(1300);
+      order = await bTitles();
+      assert.equal(order.length, 4, `撤销应恢复 2 条：${order.join('|')}`);
+      ok('已选条目横拖：批量删除所选的 2 条收藏，toast 撤销恢复', order.join(' · '));
+    }
+
+    // ② 圈选两条 → 竖向拖动到组内末尾 → 整批移动位置（浮层显示 N 条）
+    {
+      const cur = await bTitles();
+      const info = await marquee(cur[0], cur[1]);
+      assert.deepEqual(info.selected, [cur[0], cur[1]], `应圈选当前前两条：${JSON.stringify(info.selected)}`);
+      const r = await bRow(cur[0]);
+      const w = r.wrap;
+      await bDrag(r.title.x, r.title.y, r.title.x - 8, w.bottom - 4, 14);
+      const badge = await options.evaluate(() => { const n = document.querySelector('.gi-ghost-badge'); return n ? n.textContent : null; });
+      const mid = await bSel();
+      assert.ok(badge === '2 条', `整批拖动浮层应显示「2 条」：${badge}`);
+      assert.deepEqual(mid.dropGroups, [], `组内拖动不应高亮其它分组：${JSON.stringify(mid.dropGroups)}`);
+      await options.mouse.up();
+      await wait(900);
+      order = await bTitles();
+      const expected = [cur[2], cur[3], cur[0], cur[1]];
+      assert.deepEqual(order, expected, `选中块应整体移到末尾并保持相对顺序：${order.join('|')}`);
+      const persisted = await sw.evaluate(async (gid) => (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: gid })).items.map((i) => i.title), src);
+      assert.deepEqual(persisted, expected, `整批排序应持久化：${persisted.join('|')}`);
+      ok('已选条目拖动排序：整批移到组内末尾并持久化（浮层显示 2 条）', order.join(' · '));
+    }
+
+    // ③ 圈选两条 → 拖到「批量目标组」分组行 → 批量移动
+    {
+      const cur = await bTitles();
+      const info = await marquee(cur[0], cur[1]);
+      assert.deepEqual(info.selected, [cur[0], cur[1]], `应圈选当前前两条：${JSON.stringify(info.selected)}`);
+      const r = await bRow(cur[0]);
+      const target = await options.evaluate((dst) => {
+        const row = document.querySelector(`#groupList .group-block[data-group-block="${dst}"] .group-row`);
+        const b = row.getBoundingClientRect();
+        return { x: b.x + b.width / 2, y: b.y + b.height / 2, inView: b.top > 0 && b.bottom < window.innerHeight };
+      }, dst);
+      assert.ok(target.inView, '目标分组行应在视口内以便真实拖拽');
+      await bDrag(r.title.x, r.title.y, target.x, target.y, 18);
+      const mid = await bSel();
+      const badge = await options.evaluate(() => { const n = document.querySelector('.gi-ghost-badge'); return n ? n.textContent : null; });
+      assert.deepEqual(mid.dropGroups, ['批量目标组'], `悬停在目标分组行上应高亮该分组：${JSON.stringify(mid.dropGroups)}`);
+      assert.ok(badge === '2 条', `拖到分组时浮层应显示 2 条：${badge}`);
+      await options.mouse.up();
+      await wait(1400);
+      order = await bTitles();
+      assert.deepEqual(order, [cur[2], cur[3]], `被选中的两条应移出源分组：${order.join('|')}`);
+      const dstItems = await sw.evaluate(async (dst) => (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: dst })).items.map((i) => i.title).sort(), dst);
+      assert.deepEqual(dstItems, [cur[0], cur[1]].sort(), `目标分组应收到移入的两条：${dstItems.join('|')}`);
+      const t = await options.locator('.toast.is-ok').last().innerText();
+      assert.ok(new RegExp(`已移动 2 条收藏到「批量目标组」`).test(t), `应提示已移动 2 条到目标分组：${t}`);
+      const after = await options.evaluate(() => ({
+        barHidden: document.querySelector('#itemSelBar').hidden,
+        dropHighlights: document.querySelectorAll('#groupList .group-row.is-item-drop').length,
+        ghost: document.querySelectorAll('.gi-ghost').length
+      }));
+      assert.ok(after.barHidden === true && after.dropHighlights === 0 && after.ghost === 0, `移动后应清空选择、移除高亮与浮层：${JSON.stringify(after)}`);
+      ok('已选条目拖到分组行：整批移动到目标分组并清空选择', `剩余 ${order.join(' · ')}`);
+    }
+
+    // ④ 双击分组名 → 行内改名（Enter 保存 / Esc 取消 / 单击仍能展开收起）
+    {
+      const gName = options.locator(`#groupList .group-block[data-group-block="${dst}"] .g-name`);
+      await gName.dblclick();
+      await wait(260);
+      const edit = await options.evaluate((dst) => {
+        const inp = document.querySelector(`#groupList .group-block[data-group-block="${dst}"] .g-name-input`);
+        return { exists: !!inp, value: inp ? inp.value : null, focused: inp ? document.activeElement === inp : false };
+      }, dst);
+      assert.ok(edit.exists && edit.value === '批量目标组' && edit.focused, `双击分组名应出现行内输入框并带出原名：${JSON.stringify(edit)}`);
+      await options.locator('.g-name-input').fill('批量目标组改名');
+      await options.locator('.g-name-input').press('Enter');
+      await wait(900);
+      const renamed = await sw.evaluate(async (dst) => (await globalThis.__zk.buildState()).groups.find((g) => g.id === dst).name, dst);
+      assert.equal(renamed, '批量目标组改名', '分组新名称应保存到后台');
+      assert.equal(await options.locator('.g-name-input').count(), 0, '保存后输入框应关闭');
+      assert.ok((await gName.innerText()) === '批量目标组改名', '分组行应显示新名称');
+      assert.ok(/已重命名/.test(await options.locator('#toastRoot').innerText()), '应提示已重命名');
+      // Esc 取消
+      await options.locator(`#groupList .group-block[data-group-block="${src}"] .g-name`).dblclick();
+      await wait(260);
+      await options.locator('.g-name-input').fill('不应保存');
+      await options.locator('.g-name-input').press('Escape');
+      await wait(450);
+      const still = await sw.evaluate(async (src) => (await globalThis.__zk.buildState()).groups.find((g) => g.id === src).name, src);
+      assert.equal(still, '批量测试组', 'Esc 应取消分组改名');
+      assert.equal(await options.locator('.g-name-input').count(), 0, '取消后输入框应关闭');
+      // 单击分组名（延迟 200ms）仍能展开 / 收起
+      const before = await options.locator(`#groupList .group-items[data-group-items="${src}"]`).count();
+      await options.locator(`#groupList .group-block[data-group-block="${src}"] .g-name`).click();
+      await wait(400);
+      const midCount = await options.locator(`#groupList .group-items[data-group-items="${src}"]`).count();
+      assert.notEqual(midCount, before, '单击分组名应切换展开状态');
+      await options.locator(`#groupList .group-block[data-group-block="${src}"] .g-name`).click();
+      await wait(400);
+      const afterCount = await options.locator(`#groupList .group-items[data-group-items="${src}"]`).count();
+      assert.equal(afterCount, before, '再次单击分组名应切回原状态');
+      ok('双击分组名行内改名：Enter 保存 / Esc 取消，单击仍可展开收起', `展开 ${before}→${midCount}→${afterCount}`);
+    }
+
+    // ⑤ 跨分组批量移动接口：ZANGKE_MOVE_ITEMS
+    {
+      const api = await sw.evaluate(async ({ src, dst }) => {
+        const inDst = (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: dst })).items;
+        const ids = inDst.map((i) => i.id);
+        const bad = await globalThis.__zk.handleMessage({ type: 'ZANGKE_MOVE_ITEMS', ids, groupId: 'no-such-group' });
+        const moved = await globalThis.__zk.handleMessage({ type: 'ZANGKE_MOVE_ITEMS', ids, groupId: src });
+        const srcAfter = (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: src })).items.map((i) => i.title).sort();
+        const dstLeft = (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: dst })).items.length;
+        return { badOk: bad.ok, error: bad.error, movedCount: moved.moved, srcAfter, dstLeft };
+      }, { src, dst });
+      assert.ok(api.badOk === false && /不存在/.test(api.error || ''), `不存在的目标分组应报错：${JSON.stringify(api)}`);
+      assert.equal(api.movedCount, 2, `应移动 2 条：${JSON.stringify(api)}`);
+      assert.equal(api.dstLeft, 0, '目标分组应已清空');
+      assert.deepEqual(api.srcAfter, ['批量A', '批量B', '批量C', '批量D'], `移回的条目应在源分组中：${api.srcAfter.join('|')}`);
+      ok('跨分组移动接口：ZANGKE_MOVE_ITEMS 校验目标分组并整批移动');
+    }
+  }
+
+  // ===================== 0.15.4：导入导出页重构（导入置顶合并为一张卡片、粘贴在最下；导出合并为一张卡片） =====================
+  section('导入导出页布局：导入卡片置顶（JSON / 书签 / 粘贴链接合并，粘贴在最下）+ 导出卡片合并（0.15.4）');
+  {
+    await options.locator('.nav-item[data-section="data"]').click();
+    await options.waitForSelector('#importCard', { timeout: 8000 });
+    await wait(300);
+    const layout = await options.evaluate(() => {
+      const panel = document.querySelector('[data-panel="data"]');
+      const imp = document.querySelector('#importCard');
+      const exp = document.querySelector('#exportCard');
+      const subs = (card) => Array.from(card.querySelectorAll(':scope > .sub-block')).map((b) => ({ id: b.id, title: ((b.querySelector('h3') || {}).textContent || '').trim() }));
+      const impSubs = subs(imp);
+      const expSubs = subs(exp);
+      const lastSub = imp.querySelector(':scope > .sub-block:last-of-type');
+      const y = (sel) => { const n = document.querySelector(sel); return n ? n.getBoundingClientRect().top : null; };
+      return {
+        cardIds: Array.from(panel.querySelectorAll('.card')).map((c) => c.id),
+        impSubs, expSubs,
+        cardsInPanel: panel.querySelectorAll(':scope > .card').length,
+        impBeforeExp: !!(imp.compareDocumentPosition(exp) & Node.DOCUMENT_POSITION_FOLLOWING),
+        lastSubHasPaste: !!(lastSub && lastSub.querySelector('#linkPaste') && lastSub.querySelector('#linkImportBtn') && lastSub.querySelector('#linkFileBtn')),
+        inImport: { json: !!imp.querySelector('#importBtn'), bm: !!imp.querySelector('#bmImportBtn'), paste: !!imp.querySelector('#linkPaste') },
+        inExport: { json: !!exp.querySelector('#exportBtn'), bmMerge: !!exp.querySelector('#bmExportMergeBtn'), bmReplace: !!exp.querySelector('#bmExportReplaceBtn'), badge: !!exp.querySelector('#bmBadge') },
+        impY: y('#importCard'), expY: y('#exportCard'), remoteY: y('#remoteFetchCard'),
+        jsonBtnY: y('#importBtn'), bmImportY: y('#bmImportBtn'), pasteY: y('#linkPaste'),
+        exportJsonY: y('#exportBtn'), exportBmY: y('#bmExportMergeBtn')
+      };
+    });
+    assert.deepEqual(layout.cardIds, ['importCard', 'exportCard', 'remoteFetchCard'], `导入导出页卡片顺序应为 导入 → 导出 → 联网补全：${JSON.stringify(layout.cardIds)}`);
+    assert.ok(layout.impBeforeExp && layout.impY < layout.expY && layout.expY < layout.remoteY, `导入卡片应在导出卡片之上：${JSON.stringify({ impY: layout.impY, expY: layout.expY, remoteY: layout.remoteY })}`);
+    assert.deepEqual(layout.impSubs.map((s) => s.id), ['importJsonBlock', 'importBookmarkBlock', 'importLinksBlock'], `导入卡片应合并三种导入方式：${JSON.stringify(layout.impSubs)}`);
+    assert.ok(layout.inImport.json && layout.inImport.bm && layout.inImport.paste, `三种导入方式都应在导入卡片内：${JSON.stringify(layout.inImport)}`);
+    assert.ok(layout.lastSubHasPaste, '粘贴导入（文本框 + 两个按钮）应在导入卡片最下面的分项内');
+    assert.ok(layout.bmImportY < layout.pasteY && layout.jsonBtnY < layout.pasteY, `粘贴导入应在 JSON / 书签导入之下：${JSON.stringify({ jsonBtnY: layout.jsonBtnY, bmImportY: layout.bmImportY, pasteY: layout.pasteY })}`);
+    assert.deepEqual(layout.expSubs.map((s) => s.id), ['exportJsonBlock', 'exportBookmarkBlock'], `导出卡片应合并两种导出方式：${JSON.stringify(layout.expSubs)}`);
+    assert.ok(layout.inExport.json && layout.inExport.bmMerge && layout.inExport.bmReplace && layout.inExport.badge, `导出方式与书签徽标都应在导出卡片内：${JSON.stringify(layout.inExport)}`);
+    assert.ok(layout.exportJsonY < layout.exportBmY, '导出卡片内 JSON 导出在上、书签导出在下');
+    ok('导入置顶合并：JSON / 书签 / 粘贴链接在同一卡片，粘贴在最下', layout.impSubs.map((s) => s.title).join(' → '));
+    ok('导出合并：JSON 备份与浏览器收藏夹导出在同一卡片', layout.expSubs.map((s) => s.title).join(' → '));
+
+    // 书签导出结果写入导出卡片内独立结果框，不再与书签导入结果混用
+    const bmBoxesBefore = await options.evaluate(() => ({
+      imp: document.querySelector('#bmResult').hidden, exp: document.querySelector('#bmExportResult').hidden
+    }));
+    assert.ok(bmBoxesBefore.imp === true && bmBoxesBefore.exp === true, `初始两个书签结果框都应隐藏：${JSON.stringify(bmBoxesBefore)}`);
+    await options.locator('#bmExportMergeBtn').click();
+    await options.waitForFunction(() => {
+      const b = document.querySelector('#bmExportResult');
+      return b && !b.hidden && /已合并导出/.test(b.innerText);
+    }, null, { timeout: 10000 });
+    const bmAfter = await options.evaluate(() => ({
+      impHidden: document.querySelector('#bmResult').hidden,
+      expText: document.querySelector('#bmExportResult').innerText,
+      expInExportCard: !!document.querySelector('#exportCard #bmExportResult'),
+      impBoxInImportCard: !!document.querySelector('#importCard #bmResult')
+    }));
+    assert.ok(bmAfter.impHidden === true, '书签导出结果不应写入导入卡片里的 #bmResult');
+    assert.ok(bmAfter.expInExportCard && bmAfter.impBoxInImportCard, `结果框应分别位于导出 / 导入卡片内：${JSON.stringify(bmAfter)}`);
+    ok('书签导出结果写入导出卡片内的结果框', (bmAfter.expText || '').slice(0, 40));
+  }
+
+  // ===================== 0.15.5：抽屉侧栏 / 主列表条目拖拽 + 书签导入导出保留多级分组 =====================
+  section('抽屉拖拽条目（侧栏排序 / 拖到分组 / 主列表卡片）+ 书签导入导出保留多级分组（0.15.5）');
+  {
+    const prep = await sw.evaluate(async () => {
+      const addGroup = async (name) => {
+        const r = await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD_GROUP', name });
+        return r.state.groups.find((g) => g.name === name).id;
+      };
+      const gDrag = await addGroup('抽屉拖拽组');
+      const gTarget = await addGroup('抽屉拖拽目标组');
+      for (const name of ['拖拽A', '拖拽B', '拖拽C']) {
+        await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD', payload: { url: `https://example.com/drag-${name}`, title: name, groupId: gDrag } });
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD', payload: { url: 'https://example.com/drag-X', title: '拖拽X', groupId: gTarget } });
+      return { gDrag, gTarget };
+    });
+    const { gDrag, gTarget } = prep;
+
+    const dGroupItems = (gid) => sw.evaluate(async (gid) => {
+      const r = await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: gid });
+      return r.items.map((i) => ({ title: i.title, order: typeof i.order === 'number' ? i.order : null }));
+    }, gid);
+    const sidePages = async (groupName) => page.evaluate((groupName) => {
+      const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+      const wrap = Array.from(root.querySelectorAll('#zkSideList .zk-side-group')).find((w) => w.querySelector(':scope > .zk-side-grow .zk-side-name').textContent === groupName);
+      if (!wrap) return null;
+      wrap.scrollIntoView({ block: 'nearest' });
+      return Array.from(wrap.querySelectorAll(':scope > .zk-side-pages .zk-side-page')).map((p) => ({
+        name: p.querySelector('.zk-side-page-name').textContent, draggable: p.draggable, title: p.title
+      }));
+    }, groupName);
+    const sidePageBox = async (groupName, pageName) => page.evaluate(({ groupName, pageName }) => {
+      const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+      const wrap = Array.from(root.querySelectorAll('#zkSideList .zk-side-group')).find((w) => w.querySelector(':scope > .zk-side-grow .zk-side-name').textContent === groupName);
+      const p = Array.from(wrap.querySelectorAll(':scope > .zk-side-pages .zk-side-page')).find((x) => x.querySelector('.zk-side-page-name').textContent === pageName);
+      if (!p) return null;
+      p.scrollIntoView({ block: 'nearest' });
+      const r = p.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, top: r.y, h: r.height, bottom: r.bottom };
+    }, { groupName, pageName });
+    const sideGroupBox = async (groupName) => page.evaluate((groupName) => {
+      const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+      const w = Array.from(root.querySelectorAll('#zkSideList .zk-side-group')).find((x) => x.querySelector(':scope > .zk-side-grow .zk-side-name').textContent === groupName);
+      if (!w) return null;
+      const b = w.querySelector(':scope > .zk-side-grow .zk-side-item');
+      b.scrollIntoView({ block: 'nearest' });
+      const r = b.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, top: r.y, h: r.height, left: r.x, right: r.x + r.width };
+    }, groupName);
+    const drawerMarks = () => page.evaluate(() => {
+      const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+      return {
+        pageBefore: Array.from(root.querySelectorAll('#zkSideList .zk-side-page.is-drop-before')).map((n) => n.querySelector('.zk-side-page-name').textContent),
+        pageAfter: Array.from(root.querySelectorAll('#zkSideList .zk-side-page.is-drop-after')).map((n) => n.querySelector('.zk-side-page-name').textContent),
+        groupInto: Array.from(root.querySelectorAll('#zkSideList .zk-side-item.is-drop-into')).map((n) => n.querySelector('.zk-side-name').textContent),
+        cardAfter: Array.from(root.querySelectorAll('#zkList .zk-card.is-drop-after, #zkList .zk-row.is-drop-after')).map((n) => (n.querySelector('.zk-card-title, .zk-row-title') || {}).textContent || '')
+      };
+    });
+    const drawerToast = () => page.evaluate(() => {
+      const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+      const t = root.querySelector('#zkToast');
+      return t && !t.hidden ? t.textContent.trim() : '';
+    });
+    // 真实鼠标逐帧拖拽，末端在落点附近微移以确保 dragover 命中最终目标
+    const realDrag = async (from, tx, ty) => {
+      await page.mouse.move(from.x, from.y);
+      await wait(60);
+      await page.mouse.down();
+      await wait(90);
+      for (let i = 1; i <= 16; i++) {
+        await page.mouse.move(from.x + (tx - from.x) * i / 16, from.y + (ty - from.y) * i / 16);
+        await wait(24);
+      }
+      await page.mouse.move(tx + 1, ty);
+      await wait(60);
+      await page.mouse.move(tx, ty);
+      await wait(200);
+      const m = await drawerMarks();
+      await page.mouse.up();
+      await wait(950);
+      return m;
+    };
+
+    // 前一段（导入导出布局）操作的是管理页，抽屉可能仍处于打开状态：先关闭再重新打开，确保状态刷新
+    const dsBefore = await drawerState(page);
+    if (dsBefore.open) await closeDrawer(page);
+    await openOn(page);
+    await wait(400);
+    let pagesDrag = await sidePages('抽屉拖拽组');
+    assert.deepEqual(pagesDrag.map((p) => p.name), ['拖拽C', '拖拽B', '拖拽A'], `侧栏应按新收藏在上显示条目：${JSON.stringify(pagesDrag.map((p) => p.name))}`);
+    assert.ok(pagesDrag.every((p) => p.draggable), '侧栏每个收藏条目应可拖动');
+    assert.ok(pagesDrag.every((p) => /可拖动排序/.test(p.title) && /拖到其它分组可移动/.test(p.title)), `侧栏条目应带拖动提示：${JSON.stringify(pagesDrag.map((p) => p.title))}`);
+    ok('侧栏收藏条目可拖动（draggable + 提示）', pagesDrag.map((p) => p.name).join(' · '));
+
+    // ① 侧栏拖拽排序：把「拖拽A」拖到「拖拽C」上边缘 → 排到最前并持久化 order
+    {
+      const from = await sidePageBox('抽屉拖拽组', '拖拽A');
+      const to = await sidePageBox('抽屉拖拽组', '拖拽C');
+      const m = await realDrag(from, to.x, to.top + to.h * 0.2);
+      assert.deepEqual(m.pageBefore, ['拖拽C'], `拖到条目上半部分应显示插到它前面：${JSON.stringify(m)}`);
+      pagesDrag = await sidePages('抽屉拖拽组');
+      assert.deepEqual(pagesDrag.map((p) => p.name), ['拖拽A', '拖拽C', '拖拽B'], `侧栏拖动后顺序应更新：${pagesDrag.map((p) => p.name).join('|')}`);
+      const order = await dGroupItems(gDrag);
+      assert.deepEqual(order.map((x) => x.title), ['拖拽A', '拖拽C', '拖拽B'], `侧栏排序应持久化到 order：${JSON.stringify(order)}`);
+      ok('抽屉侧栏拖动条目排序并持久化', pagesDrag.map((p) => p.name).join(' · '));
+    }
+
+    // ② 侧栏条目拖到其它分组行 → 移动到该分组
+    {
+      // 先定位目标分组行（可能触发侧栏滚动），再取起点坐标，避免滚动后起点坐标失效
+      const g = await sideGroupBox('抽屉拖拽目标组');
+      const from = await sidePageBox('抽屉拖拽组', '拖拽B');
+      const m = await realDrag(from, g.x, g.y);
+      assert.deepEqual(m.groupInto, ['抽屉拖拽目标组'], `拖到分组行应高亮该分组：${JSON.stringify(m)}`);
+      const t = await drawerToast();
+      assert.ok(/已移动到「抽屉拖拽目标组」/.test(t), `应提示已移动到目标分组：${t}`);
+      pagesDrag = await sidePages('抽屉拖拽组');
+      assert.deepEqual(pagesDrag.map((p) => p.name), ['拖拽A', '拖拽C'], `拖拽B 应移出原分组：${pagesDrag.map((p) => p.name).join('|')}`);
+      const targetItems = await dGroupItems(gTarget);
+      assert.ok(targetItems.some((x) => x.title === '拖拽B'), `目标分组应收到拖拽B：${JSON.stringify(targetItems)}`);
+      ok('抽屉侧栏拖到分组行：条目移动到该分组', `已移动到「抽屉拖拽目标组」`);
+    }
+
+    // ③ 主列表卡片：同组拖动排序 + 拖到侧栏分组移动
+    {
+      await page.evaluate((gid) => {
+        const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+        const wrap = root.querySelector(`#zkSideList .zk-side-group[data-group="${gid}"]`);
+        wrap.querySelector(':scope > .zk-side-grow .zk-side-item').click();
+      }, gDrag);
+      await wait(650);
+      const cards = await page.evaluate(() => {
+        const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+        return Array.from(root.querySelectorAll('#zkList .zk-card')).map((c) => ({ title: (c.querySelector('.zk-card-title') || {}).textContent || '', draggable: c.draggable }));
+      });
+      assert.deepEqual(cards.map((c) => c.title), ['拖拽A', '拖拽C'], `主列表应按手动顺序显示分组内条目：${JSON.stringify(cards)}`);
+      assert.ok(cards.every((c) => c.draggable), '主列表卡片应可拖动');
+      const cardBox = async (title) => page.evaluate((title) => {
+        const root = document.querySelector('#zangke-drawer-root').shadowRoot;
+        const c = Array.from(root.querySelectorAll('#zkList .zk-card')).find((x) => (x.querySelector('.zk-card-title') || {}).textContent === title);
+        if (!c) return null;
+        c.scrollIntoView({ block: 'nearest' });
+        const r = c.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2, top: r.y, h: r.height };
+      }, title);
+      const fromA = await cardBox('拖拽A');
+      const toC = await cardBox('拖拽C');
+      // 拖到「拖拽C」卡片右半部分 → 插到它后面（顺序变为 拖拽C · 拖拽A）
+      const m = await realDrag(fromA, toC.x + toC.h * 0.3, toC.y);
+      assert.deepEqual(m.cardAfter, ['拖拽C'], `拖到卡片右半部分应高亮插到它后面：${JSON.stringify(m)}`);
+      const order = await dGroupItems(gDrag);
+      assert.deepEqual(order.map((x) => x.title), ['拖拽C', '拖拽A'], `主列表卡片拖动应调整顺序：${JSON.stringify(order)}`);
+      // 再把「拖拽A」卡片拖到侧栏目标分组行
+      const fromA2 = await cardBox('拖拽A');
+      const g = await sideGroupBox('抽屉拖拽目标组');
+      const m2 = await realDrag(fromA2, g.x, g.y);
+      assert.deepEqual(m2.groupInto, ['抽屉拖拽目标组'], `主列表卡片拖到侧栏分组行应高亮：${JSON.stringify(m2)}`);
+      const left = await sidePages('抽屉拖拽组');
+      assert.deepEqual(left.map((p) => p.name), ['拖拽C'], `拖拽A 应移出抽屉拖拽组：${JSON.stringify(left)}`);
+      const targetItems = await dGroupItems(gTarget);
+      assert.ok(targetItems.some((x) => x.title === '拖拽A'), `目标分组应收到拖拽A：${JSON.stringify(targetItems)}`);
+      ok('主列表卡片拖动排序 + 拖到侧栏分组移动', '拖拽C · 拖拽A → 已移动到「抽屉拖拽目标组」');
+    }
+    await closeDrawer(page);
+    await wait(300);
+
+    // ④ 书签导入导出保留多级分组：导出为嵌套文件夹 → 替换导入 → 父子层级不变
+    {
+      const rt = await sw.evaluate(async () => {
+        const mk = async (name, parentId = null) => {
+          const r = await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD_GROUP', name, ...(parentId ? { parentId } : {}) });
+          return (await globalThis.__zk.buildState()).groups.find((g) => g.name === name && (g.parentId || null) === (parentId || null)).id;
+        };
+        const gA = await mk('书签父组A');
+        const gB = await mk('书签子组B', gA);
+        const gC = await mk('书签孙组C', gB);
+        await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD', payload: { url: 'https://example.com/bookmark-grand', title: '孙组书签', groupId: gC } });
+        await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADD', payload: { url: 'https://example.com/bookmark-child', title: '子组书签', groupId: gB } });
+        const exp = await globalThis.__zk.handleMessage({ type: 'ZANGKE_BOOKMARK_EXPORT', mode: 'replace' });
+        const tree = await chrome.bookmarks.getTree();
+        const find = (nodes, pred) => { for (const n of nodes) { if (pred(n)) return n; if (n.children) { const f = find(n.children, pred); if (f) return f; } } return null; };
+        const root = find(tree, (n) => n.title === '上上签' && !n.url);
+        const fa = root && (root.children || []).find((n) => n.title === '书签父组A' && !n.url);
+        const fb = fa && (fa.children || []).find((n) => n.title === '书签子组B' && !n.url);
+        const fc = fb && (fb.children || []).find((n) => n.title === '书签孙组C' && !n.url);
+        const exportNested = !!(fa && fb && fc && (fc.children || []).some((n) => n.url === 'https://example.com/bookmark-grand') && (fb.children || []).some((n) => n.url === 'https://example.com/bookmark-child'));
+        const imp = await globalThis.__zk.handleMessage({ type: 'ZANGKE_BOOKMARK_IMPORT', mode: 'replace' });
+        const st = await globalThis.__zk.buildState();
+        const sA = st.groups.find((g) => g.name === '书签父组A');
+        const sB = st.groups.find((g) => g.name === '书签子组B');
+        const sC = st.groups.find((g) => g.name === '书签孙组C');
+        const itemsIn = async (gid) => gid ? (await globalThis.__zk.handleMessage({ type: 'ZANGKE_ADMIN_GROUP_ITEMS', groupId: gid })).items.map((i) => i.url) : [];
+        return {
+          expOk: !!exp.ok, expAdded: exp.added, exportNested,
+          impOk: !!imp.ok, impAdded: imp.added,
+          chain: { aRoot: sA ? (sA.parentId || null) : 'missing', bParentIsA: !!(sB && sA && sB.parentId === sA.id), cParentIsB: !!(sC && sB && sC.parentId === sB.id) },
+          flatNames: st.groups.filter((g) => /\//.test(g.name)).map((g) => g.name),
+          bItems: await itemsIn(sB && sB.id), cItems: await itemsIn(sC && sC.id)
+        };
+      });
+      assert.ok(rt.expOk && rt.exportNested, `导出应把分组层级写成嵌套文件夹：${JSON.stringify(rt)}`);
+      assert.ok(rt.impOk, `书签导入应成功：${JSON.stringify(rt)}`);
+      assert.equal(rt.chain.aRoot, null, '书签父组A 应回到顶层分组');
+      assert.ok(rt.chain.bParentIsA, `书签子组B 的上级应为书签父组A：${JSON.stringify(rt.chain)}`);
+      assert.ok(rt.chain.cParentIsB, `书签孙组C 的上级应为书签子组B：${JSON.stringify(rt.chain)}`);
+      assert.deepEqual(rt.flatNames, [], `不应出现「A / B」拼接名分组：${rt.flatNames.join('|')}`);
+      assert.ok(rt.bItems.includes('https://example.com/bookmark-child'), `子组书签应回到书签子组B：${JSON.stringify(rt.bItems)}`);
+      assert.ok(rt.cItems.includes('https://example.com/bookmark-grand'), `孙组书签应回到书签孙组C：${JSON.stringify(rt.cItems)}`);
+      ok('书签导出 → 替换导入往返：多级分组层级（父 → 子 → 孙）与条目归属完整保留', `导出 ${rt.expAdded} 条 / 导入 ${rt.impAdded} 条`);
+    }
+  }
 
   console.log(`\n全部 E2E 步骤通过：${passed} 项\n`);
 } catch (e) {

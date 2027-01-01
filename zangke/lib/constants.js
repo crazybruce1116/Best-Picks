@@ -1,5 +1,5 @@
 // 上上签 · 共享常量
-export const APP = { name: '上上签', version: '0.14.5', versionName: '0.14', schema: 1 };
+export const APP = { name: '上上签', version: '0.15.5', versionName: '0.15', schema: 1 };
 
 export const DEFAULT_GROUP_ID = 'default';
 export const ALL_GROUPS = 'all';

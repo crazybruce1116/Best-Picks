@@ -248,6 +248,43 @@
 .zk-side-fav svg { width: 10px; height: 10px; color: var(--zk-gold-ink); }
 .zk-side-page-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* 0.15.0：分组层级——下级分组缩进、可折叠；拖动提示（插入前 / 后 / 成为下级 / 移到顶层） */
+.zk-side-grow { margin-left: calc(var(--zk-depth, 0) * 10px); }
+.zk-side-children { display: flex; flex-direction: column; }
+.zk-side-group.is-collapsed .zk-side-children { display: none; }
+.zk-side-page { padding-left: calc(21px + var(--zk-depth, 0) * 10px); }
+.zk-side-addchild {
+  width: 18px; height: 24px; flex: none; display: grid; place-items: center; border: none;
+  background: transparent; color: var(--zk-faint); border-radius: 6px; cursor: pointer; padding: 0;
+  opacity: 0; transition: all .15s;
+}
+.zk-side-group:hover .zk-side-addchild, .zk-side-addchild:focus-visible { opacity: 1; }
+.zk-side-addchild:hover { color: var(--zk-emerald-deep); background: rgba(24, 74, 60, 0.1); }
+.zk-side-addchild svg { width: 11px; height: 11px; }
+.zk-side-item.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--zk-gold); background: rgba(201, 168, 108, 0.14); border-radius: 8px;
+}
+.zk-side-item.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--zk-gold); background: rgba(201, 168, 108, 0.14); border-radius: 8px;
+}
+.zk-side-item.is-drop-into {
+  border: 1px dashed var(--zk-gold); background: rgba(201, 168, 108, 0.26); color: var(--zk-emerald-deep);
+}
+.zk-side-list.is-drop-root {
+  outline: 1.5px dashed rgba(201, 168, 108, 0.85); outline-offset: -4px; border-radius: 10px;
+}
+/* 0.15.5：收藏条目拖拽（侧栏页面行 / 主列表卡片与列表行）高亮与排序落点 */
+.zk-side-page.is-dragging, .zk-side-item.is-dragging { opacity: .4; }
+.zk-side-page.is-drop-before { box-shadow: inset 0 2px 0 var(--zk-gold); background: rgba(201, 168, 108, 0.14); }
+.zk-side-page.is-drop-after { box-shadow: inset 0 -2px 0 var(--zk-gold); background: rgba(201, 168, 108, 0.14); }
+.zk-side-list.is-dragging .zk-side-page { cursor: grabbing; }
+.zk-card.is-dragging, .zk-row.is-dragging { opacity: .45; }
+.zk-card.is-drop-before, .zk-card.is-drop-after { outline: 1.5px dashed var(--zk-gold); outline-offset: 2px; }
+.zk-card.is-drop-before { box-shadow: inset 3px 0 0 var(--zk-gold); }
+.zk-card.is-drop-after { box-shadow: inset -3px 0 0 var(--zk-gold); }
+.zk-row.is-drop-before { box-shadow: inset 0 2px 0 var(--zk-gold); }
+.zk-row.is-drop-after { box-shadow: inset 0 -2px 0 var(--zk-gold); }
+
 .zk-scroll {
   position: relative; z-index: 1; flex: 1 1 auto; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden;
   padding: 14px 14px 18px; scrollbar-width: thin; scrollbar-color: rgba(24, 74, 60, 0.28) transparent;
@@ -873,6 +910,97 @@
   };
 
   // -------------------------------------------------------------------------
+  // 分组层级工具（0.15.0）：parentId 指向上级分组；content script 独立内联，与 lib/util.js 同逻辑
+  // -------------------------------------------------------------------------
+  function groupParentOf(g) {
+    const p = g && g.parentId;
+    return (typeof p === 'string' && p) ? p : null;
+  }
+  function sortSiblings(list) {
+    return [...list].sort((a, b) =>
+      (a.order || 0) - (b.order || 0) || (a.createdAt || 0) - (b.createdAt || 0) || String(a.id || '').localeCompare(String(b.id || ''))
+    );
+  }
+  function buildGroupKids(groups) {
+    const list = (Array.isArray(groups) ? groups : []).filter((g) => g && g.id);
+    const byId = new Map(list.map((g) => [g.id, g]));
+    const parentOf = new Map();
+    for (const g of list) {
+      let p = groupParentOf(g);
+      if (p && (!byId.has(p) || p === g.id)) p = null;
+      parentOf.set(g.id, p);
+    }
+    // 破环：沿父链上行若回到自己，则提升为顶层
+    for (const g of list) {
+      const seen = new Set([g.id]);
+      let cur = parentOf.get(g.id);
+      while (cur) {
+        if (seen.has(cur)) { parentOf.set(g.id, null); break; }
+        seen.add(cur);
+        cur = parentOf.get(cur);
+      }
+    }
+    const kids = new Map();
+    for (const g of list) {
+      const key = parentOf.get(g.id) || '';
+      if (!kids.has(key)) kids.set(key, []);
+      kids.get(key).push(g);
+    }
+    for (const [key, arr] of kids) kids.set(key, sortSiblings(arr));
+    return { kids, parentOf };
+  }
+  function flattenGroupNodes(groups) {
+    const { kids } = buildGroupKids(groups);
+    const out = [];
+    const walk = (pid, depth) => {
+      for (const g of kids.get(pid) || []) {
+        const children = kids.get(g.id) || [];
+        out.push({ group: g, depth, hasChildren: children.length > 0 });
+        walk(g.id, depth + 1);
+      }
+    };
+    walk('', 0);
+    return out;
+  }
+  function groupDescendantIdsOf(groups, id) {
+    const { kids } = buildGroupKids(groups);
+    const out = new Set();
+    const walk = (pid) => {
+      for (const c of kids.get(pid) || []) {
+        if (out.has(c.id)) continue;
+        out.add(c.id);
+        walk(c.id);
+      }
+    };
+    walk(id);
+    return out;
+  }
+  // 0.15.5：条目在分组内的显示顺序（与管理页共用同一规则：带 order 的按 order 升序排在后面；
+  // 没有 order 的新收藏 / 刚移入条目排在最前，按 createdAt 倒序）
+  function compareManualItems(a, b) {
+    const ao = a && typeof a.order === 'number' && Number.isFinite(a.order) ? a.order : null;
+    const bo = b && typeof b.order === 'number' && Number.isFinite(b.order) ? b.order : null;
+    const byTime = (b && b.createdAt ? b.createdAt : 0) - (a && a.createdAt ? a.createdAt : 0)
+      || String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
+    if (ao === null && bo === null) return byTime;
+    if (ao === null) return -1;
+    if (bo === null) return 1;
+    return (ao - bo) || byTime;
+  }
+  // 当前会话下可见的分组：锁定时隐藏加密分组及其全部下级
+  function visibleGroups() {
+    const lockedEnc = !state.session || !state.session.unlocked;
+    if (!lockedEnc) return state.groups;
+    const hidden = new Set();
+    for (const g of state.groups) {
+      if (!g.encrypted) continue;
+      hidden.add(g.id);
+      for (const id of groupDescendantIdsOf(state.groups, g.id)) hidden.add(id);
+    }
+    return state.groups.filter((g) => !hidden.has(g.id));
+  }
+
+  // -------------------------------------------------------------------------
   // Shadow DOM 宿主
   // -------------------------------------------------------------------------
   const host = document.createElement('div');
@@ -899,7 +1027,7 @@
         <div class="zk-brand">
           <div class="zk-logo">${LOGO_SVG}</div>
           <div>
-            <div class="zk-name">上上签 <span class="zk-ver">0.14.5</span><span class="zk-tipper-badge" id="zkTipperBadge" hidden>💛 支持者</span><span class="zk-incog" id="zkIncogBadge" hidden>无痕</span></div>
+            <div class="zk-name">上上签 <span class="zk-ver">0.15.5</span><span class="zk-tipper-badge" id="zkTipperBadge" hidden>💛 支持者</span><span class="zk-incog" id="zkIncogBadge" hidden>无痕</span></div>
             <div class="zk-sub">网页收藏抽屉</div>
           </div>
         </div>
@@ -1119,11 +1247,10 @@
 
   function renderSelects() {
     // 0.13.0：加密分组默认隐藏——锁定时不出现在收藏目标下拉里，解锁后才列出
-    const lockedEnc = !state.session || !state.session.unlocked;
     collectGroupSel.innerHTML = '';
-    for (const g of state.groups) {
-      if (g.encrypted && lockedEnc) continue;
-      collectGroupSel.appendChild(option(g.id, g.encrypted ? `${g.name} · 加密` : g.name));
+    for (const { group: g, depth } of flattenGroupNodes(visibleGroups())) {
+      const prefix = depth ? '　'.repeat(depth) : '';
+      collectGroupSel.appendChild(option(g.id, `${prefix}${g.name}${g.encrypted ? ' · 加密' : ''}`));
     }
     collectGroupSel.appendChild(option('__new__', '＋ 新建分组…'));
     collectGroupSel.value = state.collectGroup;
@@ -1138,14 +1265,12 @@
     });
   }
 
-  // 侧栏：分组为一级，展开后列出该分组里收藏的页面（点击直接打开）。
-  // 0.13.1：加密分组彻底隐藏——锁定时不渲染任何加密相关内容（无占位、无提示行），
-  // 仅顶栏锁状态胶囊可解锁；解锁后正常显示。
+  // 侧栏：分组树为多级（下级缩进、可折叠）；每行可拖动排序或拖入其它分组成为下级，展开后列出该分组里的收藏页面。
+  // 0.13.1：加密分组彻底隐藏——锁定时连同其全部下级分组一起不渲染；解锁后正常显示。
   function renderSide() {
     if (!sideList) return;
     sideList.innerHTML = '';
     const frag = document.createDocumentFragment();
-    const lockedEnc = !state.session || !state.session.unlocked;
 
     const all = el('button', 'zk-side-item zk-side-all' + (state.filterGroup === 'all' ? ' is-active' : ''));
     all.type = 'button';
@@ -1154,22 +1279,25 @@
     all.innerHTML = `${svg('layers', 13)}<span class="zk-side-name">全部收藏</span><span class="zk-side-count">${state.items.length}</span>`;
     frag.appendChild(all);
 
-    for (const g of state.groups) {
-      if (g.encrypted && lockedEnc) continue;
+    const { kids } = buildGroupKids(visibleGroups());
+    const buildNode = (g, depth) => {
       const gItems = state.items
         .filter((i) => i.groupId === g.id)
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        .sort(compareManualItems);
+      const childGroups = kids.get(g.id) || [];
       const collapsed = state.collapsedGroups.has(g.id);
       const active = state.filterGroup === g.id;
-      const wrap = el('div', 'zk-side-group' + (collapsed ? ' is-collapsed' : '') + (gItems.length ? '' : ' is-leaf'));
+      const wrap = el('div', 'zk-side-group' + (collapsed ? ' is-collapsed' : '') + ((gItems.length || childGroups.length) ? '' : ' is-leaf'));
       wrap.dataset.group = g.id;
+      wrap.dataset.depth = String(depth);
+      wrap.style.setProperty('--zk-depth', String(Math.min(depth, 4)));
 
       const grow = el('div', 'zk-side-grow');
       const caret = el('button', 'zk-side-caret');
       caret.type = 'button';
       caret.dataset.caret = g.id;
-      caret.title = collapsed ? '展开页面列表' : '收起页面列表';
-      caret.setAttribute('aria-label', collapsed ? '展开页面列表' : '收起页面列表');
+      caret.title = collapsed ? '展开页面与下级分组' : '收起页面与下级分组';
+      caret.setAttribute('aria-label', collapsed ? '展开页面与下级分组' : '收起页面与下级分组');
       caret.setAttribute('aria-expanded', String(!collapsed));
       caret.innerHTML = svg('chevron');
       grow.appendChild(caret);
@@ -1179,7 +1307,7 @@
       gbtn.draggable = true;
       gbtn.dataset.group = g.id;
       gbtn.dataset.dragGroup = g.id;
-      gbtn.title = (g.encrypted ? `${g.name}（加密分组）` : g.name) + ' · 可拖动排序';
+      gbtn.title = (g.encrypted ? `${g.name}（加密分组）` : g.name) + ' · 可拖动排序，拖到分组上成为下级';
       gbtn.innerHTML = `${svg(g.encrypted ? 'lock' : 'folder', 13)}<span class="zk-side-name">${esc(g.name)}</span><span class="zk-side-count">${gItems.length}</span>`;
       grow.appendChild(gbtn);
       const encBtn = el('button', 'zk-side-enc' + (g.encrypted ? ' is-on' : ''));
@@ -1190,7 +1318,21 @@
       // 0.14.5：锁图标统一为闭合锁——未加密灰色，已加密红色（is-on）
       encBtn.innerHTML = svg('lock', 11);
       grow.appendChild(encBtn);
+      // 0.15.0：为当前分组直接建立下级分组
+      const addChildBtn = el('button', 'zk-side-addchild');
+      addChildBtn.type = 'button';
+      addChildBtn.dataset.addChild = g.id;
+      addChildBtn.title = '新建下级分组';
+      addChildBtn.setAttribute('aria-label', '新建下级分组');
+      addChildBtn.innerHTML = svg('plus', 11);
+      grow.appendChild(addChildBtn);
       wrap.appendChild(grow);
+
+      if (childGroups.length) {
+        const childBox = el('div', 'zk-side-children');
+        for (const child of childGroups) childBox.appendChild(buildNode(child, depth + 1));
+        wrap.appendChild(childBox);
+      }
 
       if (gItems.length) {
         const pagesBox = el('div', 'zk-side-pages');
@@ -1199,8 +1341,10 @@
           const title = locked ? '加密内容' : (it.title || '（无标题）');
           const pb = el('button', 'zk-side-page' + (it.secret ? ' is-secret' : ''));
           pb.type = 'button';
+          pb.draggable = true;
           pb.dataset.item = it.id;
-          pb.title = locked ? '加密内容 · 点击解锁' : `${title}\n${it.url || ''}`;
+          pb.dataset.itemGroup = g.id;
+          pb.title = (locked ? '加密内容 · 点击解锁' : `${title}\n${it.url || ''}`) + '\n可拖动排序，拖到其它分组可移动';
           if (it.secret) {
             pb.innerHTML = `<span class="zk-side-fav">${svg('lock', 10)}</span><span class="zk-side-page-name">${esc(title)}</span>`;
           } else {
@@ -1211,8 +1355,9 @@
         }
         wrap.appendChild(pagesBox);
       }
-      frag.appendChild(wrap);
-    }
+      return wrap;
+    };
+    for (const g of kids.get('') || []) frag.appendChild(buildNode(g, 0));
     sideList.appendChild(frag);
   }
 
@@ -1266,6 +1411,8 @@
   function buildCard(item) {
     const card = el('article', 'zk-card' + (item.secret ? ' is-secret' : '') + (item.locked ? ' is-locked' : ''));
     card.tabIndex = 0;
+    card.draggable = true;
+    card.dataset.item = item.id;
     card.setAttribute('role', 'button');
     const media = el('div', 'zk-card-media');
     const domain = domainOf(item.url);
@@ -1321,6 +1468,8 @@
   function buildRow(item) {
     const row = el('div', 'zk-row' + (item.secret ? ' is-secret' : '') + (item.locked ? ' is-locked' : ''));
     row.tabIndex = 0;
+    row.draggable = true;
+    row.dataset.item = item.id;
     row.setAttribute('role', 'button');
     const domain = domainOf(item.url);
     const hue = hashHue(item.secret ? (item.id || 'secret') : (domain || item.title || ''));
@@ -1466,7 +1615,7 @@
 
     // 加密分组（仅解锁后渲染）：每组独立成区；锁定时整组隐藏，不渲染任何占位
     for (const g of encGroups) {
-      const gItems = base.filter((i) => i.groupId === g.id && matches(i));
+      const gItems = base.filter((i) => i.groupId === g.id && matches(i)).sort(compareManualItems);
       if (q && !gItems.length) continue;
       const sec = el('section', 'zk-section');
       const head = el('div', 'zk-section-head is-vault');
@@ -1486,7 +1635,7 @@
       if (state.filterTag !== 'all') {
         const items = normalMatched
           .filter((i) => (i.tags || []).includes(state.filterTag))
-          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          .sort(compareManualItems);
         frag.appendChild(sectionNode(state.filterTag, items, thumbFor(state.filterTag)));
       } else {
         // 组内按主标签分区（tags[0] 为域名标签或首个内容标签）
@@ -1497,7 +1646,7 @@
           sections.get(t).push(i);
         }
         const ordered = [...sections.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], 'zh-CN'));
-        for (const [tag, items] of ordered) frag.appendChild(sectionNode(tag, items));
+        for (const [tag, items] of ordered) frag.appendChild(sectionNode(tag, items.slice().sort(compareManualItems)));
       }
     }
     listEl.appendChild(frag);
@@ -1944,8 +2093,9 @@
     await refreshState();
     if (message) toast(message, 'ok');
     if (pendingGroup) {
-      const r = await send({ type: 'ZANGKE_ADD_GROUP', name: pendingGroup.name, encrypted: pendingGroup.encrypted });
+      const r = await send({ type: 'ZANGKE_ADD_GROUP', name: pendingGroup.name, encrypted: pendingGroup.encrypted, parentId: pendingGroup.parentId || null });
       if (r && r.ok) {
+        if (pendingGroup.parentId) state.collapsedGroups.delete(pendingGroup.parentId);
         applyState(r.state);
         const upd = await send({
           type: 'ZANGKE_UPDATE_SETTINGS',
@@ -1982,8 +2132,8 @@
   }
 
   function openEditModal(item) {
-    const groupOpts = state.groups
-      .map((g) => `<option value="${esc(g.id)}"${g.id === item.groupId ? ' selected' : ''}>${esc(g.encrypted ? g.name + ' · 加密' : g.name)}</option>`)
+    const groupOpts = flattenGroupNodes(state.groups)
+      .map(({ group: g, depth }) => `<option value="${esc(g.id)}"${g.id === item.groupId ? ' selected' : ''}>${esc(`${depth ? '　'.repeat(depth) : ''}${g.encrypted ? g.name + ' · 加密' : g.name}`)}</option>`)
       .join('');
     const tagsStr = (item.tags || []).join(', ');
     const customTags = (state.tags || []).filter((t) => t && t.name);
@@ -2126,19 +2276,22 @@
     });
   }
 
-  function openNewGroupModal(target) {
+  function openNewGroupModal(target, parentId = null) {
+    const parent = parentId ? state.groups.find((g) => g.id === parentId) : null;
+    const isChild = !!parent;
+    const parentEnc = !!(parent && parent.encrypted);
     openModal('group', `
-      <div class="zk-modal" role="dialog" aria-modal="true" aria-label="新建分组">
+      <div class="zk-modal" role="dialog" aria-modal="true" aria-label="${isChild ? '新建下级分组' : '新建分组'}">
         <div class="zk-modal-head">
           <div class="zk-modal-icon">${svg('folder')}</div>
           <div>
-            <div class="zk-modal-title">新建分组</div>
-            <div class="zk-modal-desc">${target === 'view' ? '创建后切换到新分组查看。' : '创建后作为当前收藏的目标分组。'}</div>
+            <div class="zk-modal-title">${isChild ? '新建下级分组' : '新建分组'}</div>
+            <div class="zk-modal-desc">${isChild ? `上级分组：${esc(parent.name)}。` : ''}${target === 'view' ? '创建后切换到新分组查看。' : '创建后作为当前收藏的目标分组。'}</div>
           </div>
         </div>
         <div class="zk-modal-body">
           <div class="zk-field"><label class="zk-label" for="zkGroupName">分组名称</label><input class="zk-input" id="zkGroupName" type="text" maxlength="20" placeholder="例如：稍后阅读、工作、灵感"></div>
-          <label class="zk-check-row" for="zkGroupEnc"><input id="zkGroupEnc" type="checkbox">${svg('lock', 13)}<span>加密分组（组内所有页面自动加密保存）</span></label>
+          <label class="zk-check-row" for="zkGroupEnc"><input id="zkGroupEnc" type="checkbox"${parentEnc ? ' checked disabled' : ''}>${svg('lock', 13)}<span>${parentEnc ? '加密分组（上级为加密分组，自动继承）' : '加密分组（组内所有页面自动加密保存）'}</span></label>
           <div class="zk-error" id="zkModalError"></div>
         </div>
         ${MODAL_FOOT}
@@ -2155,26 +2308,27 @@
         if (!name) { modalError(layer, '请输入分组名称'); input.focus(); return; }
         modalBusy(layer, true, '正在创建…');
         try {
-          const wantEnc = !!(encBox && encBox.checked);
-          const r = await send({ type: 'ZANGKE_ADD_GROUP', name, encrypted: wantEnc });
+          const wantEnc = parentEnc ? true : !!(encBox && encBox.checked);
+          const r = await send({ type: 'ZANGKE_ADD_GROUP', name, encrypted: wantEnc, parentId: parent ? parent.id : null });
           if (r && r.ok === false && r.code === 'NO_MASTER') {
             modalBusy(layer, false);
             closeModal();
             state.pendingSecret = false;
-            state.pendingGroup = { name, target, encrypted: true };
+            state.pendingGroup = { name, target, encrypted: true, parentId: parent ? parent.id : null };
             openSetupModal();
             return;
           }
           if (!r || !r.ok) { modalError(layer, (r && r.error) || '创建失败'); modalBusy(layer, false); return; }
           const gid = r.group.id;
           closeModal();
+          if (parent) state.collapsedGroups.delete(parent.id);
           applyState(r.state);
           const upd = await send({
             type: 'ZANGKE_UPDATE_SETTINGS',
             patch: target === 'view' ? { currentGroupId: gid } : { collectGroupId: gid }
           });
           if (upd && upd.ok && upd.state) applyState(upd.state);
-          toast(`已创建${wantEnc ? '加密' : ''}分组「${name}」`, 'ok');
+          toast(`已创建${wantEnc ? '加密' : ''}${isChild ? '下级' : ''}分组「${name}」`, 'ok');
         } catch (e) {
           modalError(layer, (e && e.message) || '创建失败');
           modalBusy(layer, false);
@@ -2711,6 +2865,12 @@
   saveSecretBtn.addEventListener('click', () => saveItem(true));
 
   sideList.addEventListener('click', (e) => {
+    const addChildBtn = e.target.closest('[data-add-child]');
+    if (addChildBtn) {
+      const g = state.groups.find((x) => x.id === addChildBtn.dataset.addChild);
+      if (g) { state.collapsedGroups.delete(g.id); openNewGroupModal('view', g.id); }
+      return;
+    }
     const encBtn = e.target.closest('.zk-side-enc');
     if (encBtn) {
       const g = state.groups.find((x) => x.id === encBtn.dataset.encGroup);
@@ -2742,81 +2902,323 @@
     }
   });
 
-  // 侧栏分组拖拽排序（全部非「全部收藏」项均可拖；拖到某分组上即插入到它的位置）
-  let dragId = null;
-  let dragOverId = null;
-  const clearDragMarks = () => {
-    sideList.querySelectorAll('.zk-side-item.is-drag-over, .zk-side-item.is-dragging').forEach((n) => {
-      n.classList.remove('is-drag-over', 'is-dragging');
-    });
-    dragOverId = null;
+  // 侧栏与主列表拖拽（0.15.0 分组；0.15.5 增加收藏条目）：
+  // 分组：拖到分组行中间 / 该分组的展开区域 → 成为下级；拖到行上 / 下边缘 → 同级排序；拖到空白处 → 移到顶层末尾。
+  // 收藏条目（侧栏页面行、主列表卡片 / 列表行）：拖到同组条目上 / 下半部分 → 组内排序；
+  //   拖到其它分组行或分组区域 → 移动到该分组；拖到其它分组的条目上 → 移动到该分组并按落点插入。
+  let drag = null; // { kind: 'group', id } | { kind: 'item', id, groupId }
+  let drop = null; // { kind:'group', id, mode } | { kind:'root' } | { kind:'item', id, mode } | { kind:'into-group', id }
+  const dropAllowed = (targetId) => {
+    if (!drag || drag.kind !== 'group' || !targetId || targetId === drag.id) return false;
+    return !groupDescendantIdsOf(state.groups, drag.id).has(targetId);
   };
+  const groupRowOf = (wrap) => {
+    if (!wrap || !wrap.dataset.group || wrap.dataset.group === 'all') return null;
+    return wrap.querySelector(':scope > .zk-side-grow > .zk-side-item[data-drag-group]');
+  };
+  const clearDropMarks = () => {
+    sideList.classList.remove('is-drop-root');
+    sideList.querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-into')
+      .forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into'));
+    listEl.querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-into')
+      .forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into'));
+    drop = null;
+  };
+  const endDrag = () => {
+    clearDropMarks();
+    sideList.classList.remove('is-dragging');
+    sideList.querySelectorAll('.is-dragging').forEach((n) => n.classList.remove('is-dragging'));
+    listEl.querySelectorAll('.is-dragging').forEach((n) => n.classList.remove('is-dragging'));
+    drag = null;
+  };
+  const beginItemDrag = (e, item, node) => {
+    drag = { kind: 'item', id: item.id, groupId: item.groupId };
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'zangke-item:' + item.id); } catch (err) { /* ignore */ }
+    node.classList.add('is-dragging');
+    sideList.classList.add('is-dragging');
+  };
+  const inferItemDrop = (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return null;
+    const page = t.closest('.zk-side-page');
+    if (page && page.dataset.item) {
+      const r = page.getBoundingClientRect();
+      const ratio = r.height > 0 ? (e.clientY - r.top) / r.height : 0.5;
+      return { kind: 'item', id: page.dataset.item, mode: ratio < 0.5 ? 'before' : 'after' };
+    }
+    const card = t.closest('.zk-card, .zk-row');
+    if (card && card.dataset.item) {
+      const r = card.getBoundingClientRect();
+      const isRow = card.classList.contains('zk-row');
+      const after = isRow ? (e.clientY > r.top + r.height / 2) : (e.clientX > r.left + r.width / 2);
+      return { kind: 'item', id: card.dataset.item, mode: after ? 'after' : 'before' };
+    }
+    const gbtn = t.closest('[data-drag-group]');
+    if (gbtn && gbtn.dataset.dragGroup) return { kind: 'into-group', id: gbtn.dataset.dragGroup };
+    const gw = t.closest('.zk-side-group');
+    if (gw && gw.dataset.group && gw.dataset.group !== 'all') return { kind: 'into-group', id: gw.dataset.group };
+    return null;
+  };
+  const itemDropToast = (gid) => {
+    const g = state.groups.find((x) => x.id === gid);
+    toast(`已移动到「${g ? g.name : '分组'}」`, 'ok');
+  };
+  const handleItemDrop = async (cur, d) => {
+    if (!cur || cur.kind !== 'item' || !d) return;
+    const item = state.items.find((x) => x.id === cur.id);
+    if (!item) return;
+    if (d.kind === 'into-group') {
+      if (!d.id || d.id === item.groupId) return;
+      if (!state.groups.some((g) => g.id === d.id)) return;
+      const res = await send({ type: 'ZANGKE_MOVE_ITEMS', ids: [item.id], groupId: d.id });
+      if (res && res.ok) {
+        if (res.state) applyState(res.state);
+        itemDropToast(d.id);
+      } else {
+        toast((res && res.error) || '移动失败', 'error');
+      }
+      return;
+    }
+    if (d.kind === 'item') {
+      const target = state.items.find((x) => x.id === d.id);
+      if (!target || target.id === item.id) return;
+      const gid = target.groupId;
+      const seq = state.items.filter((x) => x.groupId === gid).sort(compareManualItems).map((x) => x.id);
+      const rest = seq.filter((id) => id !== item.id);
+      let at = rest.indexOf(target.id);
+      if (at < 0) at = rest.length - 1;
+      if (d.mode === 'after') at += 1;
+      at = Math.max(0, Math.min(at, rest.length));
+      rest.splice(at, 0, item.id);
+      if (item.groupId === gid) {
+        if (rest.join('|') === seq.join('|')) return;
+        const res = await send({ type: 'ZANGKE_REORDER_ITEMS', groupId: gid, orderedIds: rest });
+        if (res && res.ok) {
+          if (res.state) applyState(res.state);
+          const g = state.groups.find((x) => x.id === gid);
+          toast(`已调整「${g ? g.name : '分组'}」内的顺序`, 'ok');
+        } else {
+          toast((res && res.error) || '排序失败', 'error');
+        }
+        return;
+      }
+      // 跨组：先移动到目标分组（移入后暂排最前），再按落点顺序写入 order
+      const mv = await send({ type: 'ZANGKE_MOVE_ITEMS', ids: [item.id], groupId: gid });
+      if (!mv || !mv.ok) { toast((mv && mv.error) || '移动失败', 'error'); return; }
+      const rr = await send({ type: 'ZANGKE_REORDER_ITEMS', groupId: gid, orderedIds: rest });
+      if (rr && rr.ok) { if (rr.state) applyState(rr.state); }
+      else if (mv.state) applyState(mv.state);
+      itemDropToast(gid);
+    }
+  };
+
   sideList.addEventListener('dragstart', (e) => {
+    const page = e.target.closest('.zk-side-page');
+    if (page) {
+      const it = state.items.find((x) => x.id === page.dataset.item);
+      if (!it) return;
+      beginItemDrag(e, it, page);
+      return;
+    }
     const btn = e.target.closest('[data-drag-group]');
     if (!btn) return;
-    dragId = btn.dataset.dragGroup;
-    e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', dragId); } catch (err) { /* ignore */ }
+    drag = { kind: 'group', id: btn.dataset.dragGroup };
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', drag.id); } catch (err) { /* ignore */ }
     btn.classList.add('is-dragging');
     sideList.classList.add('is-dragging');
   });
-  sideList.addEventListener('dragend', () => {
-    dragId = null;
-    sideList.classList.remove('is-dragging');
-    clearDragMarks();
+  sideList.addEventListener('dragend', endDrag);
+  // 进入新的落点元素时先允许放置，dragover 才会及时触发（否则进入某行后要等浏览器下一次轮询）
+  sideList.addEventListener('dragenter', (e) => {
+    if (drag && e.target.closest && e.target.closest('.zk-side-list')) e.preventDefault();
   });
   sideList.addEventListener('dragover', (e) => {
-    const target = e.target.closest('[data-drag-group]');
-    if (!target) { if (e.target.closest('.zk-side-list')) e.preventDefault(); return; }
+    if (!drag) return;
+    if (!e.target.closest('.zk-side-list')) return;
     e.preventDefault();
     try { e.dataTransfer.dropEffect = 'move'; } catch (err) { /* ignore */ }
-    const id = target.dataset.dragGroup;
-    if (id !== dragOverId) {
-      sideList.querySelectorAll('.zk-side-item.is-drag-over').forEach((n) => n.classList.remove('is-drag-over'));
-      dragOverId = id;
-      if (!dragId || id !== dragId) target.classList.add('is-drag-over');
+    if (drag.kind === 'item') {
+      const page = e.target.closest('.zk-side-page');
+      if (page) {
+        const tid = page.dataset.item;
+        if (!tid || tid === drag.id) { if (drop) clearDropMarks(); return; }
+        const r = page.getBoundingClientRect();
+        const ratio = r.height > 0 ? (e.clientY - r.top) / r.height : 0.5;
+        const mode = ratio < 0.5 ? 'before' : 'after';
+        if (drop && drop.kind === 'item' && drop.id === tid && drop.mode === mode) return;
+        clearDropMarks();
+        drop = { kind: 'item', id: tid, mode };
+        page.classList.add('is-drop-' + mode);
+        return;
+      }
+      const gbtn = e.target.closest('[data-drag-group]');
+      if (gbtn) {
+        const gid = gbtn.dataset.dragGroup;
+        if (gid && gid !== drag.groupId) {
+          if (drop && drop.kind === 'into-group' && drop.id === gid) return;
+          clearDropMarks();
+          drop = { kind: 'into-group', id: gid };
+          gbtn.classList.add('is-drop-into');
+        } else if (drop) clearDropMarks();
+        return;
+      }
+      const gw = e.target.closest('.zk-side-group');
+      if (gw) {
+        const gid = gw.dataset.group;
+        if (gid && gid !== drag.groupId) {
+          if (drop && drop.kind === 'into-group' && drop.id === gid) return;
+          clearDropMarks();
+          drop = { kind: 'into-group', id: gid };
+          const row = groupRowOf(gw);
+          if (row) row.classList.add('is-drop-into');
+        } else if (drop) clearDropMarks();
+        return;
+      }
+      if (drop) clearDropMarks();
+      return;
     }
+    // 分组拖拽
+    const target = e.target.closest('[data-drag-group]');
+    if (target) {
+      const tid = target.dataset.dragGroup;
+      // 落在分组行上但不允许（自身 / 自己的子孙）：不高亮、不响应；不能当成空白区处理
+      if (!dropAllowed(tid)) { if (drop) clearDropMarks(); return; }
+      const r = target.getBoundingClientRect();
+      const ratio = r.height > 0 ? (e.clientY - r.top) / r.height : 0.5;
+      const mode = ratio < 0.28 ? 'before' : ratio > 0.72 ? 'after' : 'into';
+      if (drop && drop.kind === 'group' && drop.id === tid && drop.mode === mode) return;
+      clearDropMarks();
+      drop = { kind: 'group', id: tid, mode };
+      target.classList.add('is-drop-' + mode);
+      return;
+    }
+    // 分组区域（展开的收藏列表 / 子分组区域）→ 成为该分组的下级
+    const gw = e.target.closest('.zk-side-group');
+    if (gw && gw.dataset.group && gw.dataset.group !== 'all') {
+      const tid = gw.dataset.group;
+      if (dropAllowed(tid)) {
+        if (drop && drop.kind === 'group' && drop.id === tid && drop.mode === 'into') return;
+        clearDropMarks();
+        drop = { kind: 'group', id: tid, mode: 'into' };
+        const row = groupRowOf(gw);
+        if (row) row.classList.add('is-drop-into');
+      } else if (drop) clearDropMarks();
+      return;
+    }
+    // 空白处 / 「全部收藏」→ 移到顶层末尾
+    if (drop && drop.kind === 'root') return;
+    clearDropMarks();
+    drop = { kind: 'root' };
+    sideList.classList.add('is-drop-root');
   });
   sideList.addEventListener('dragleave', (e) => {
-    const item = e.target.closest('.zk-side-item');
-    if (item && item.classList.contains('is-drag-over') && !item.contains(e.relatedTarget)) {
-      item.classList.remove('is-drag-over');
-      if (dragOverId === item.dataset.dragGroup) dragOverId = null;
+    if (e.target.closest('.zk-side-list') && !sideList.contains(e.relatedTarget)) {
+      sideList.classList.remove('is-drop-root');
+      if (drop && drop.kind === 'root') drop = null;
     }
   });
   sideList.addEventListener('drop', async (e) => {
-    const target = e.target.closest('[data-drag-group]');
-    if (!dragId) return;
+    if (!drag) return;
     e.preventDefault();
-    clearDragMarks();
-    if (!target) { dragId = null; return; }
-    const drag = dragId;
-    const targetId = target.dataset.dragGroup;
-    dragId = null;
-    if (targetId === drag) return;
-    const currentIds = state.groups.map((g) => g.id);
-    const from = currentIds.indexOf(drag);
-    const to = currentIds.indexOf(targetId);
-    if (from < 0 || to < 0) return;
-    const ids = [...currentIds];
-    ids.splice(from, 1);
-    ids.splice(to, 0, drag);
-    // 拖拽跨过加密分组可能改变“第一个分组”（即默认/收藏分组）的身份，先把正在加密的会话锁掉再重排
-    const dragG = state.groups.find((g) => g.id === drag);
-    const targetG = state.groups.find((g) => g.id === targetId);
-    const crossEnc = !!(dragG && targetG) && from > to ? !!dragG.encrypted : !!targetG.encrypted;
-    if (crossEnc && state.session && state.session.hasMaster && state.session.unlocked) {
-      try { await send({ type: 'ZANGKE_LOCK' }); } catch (err) { /* ignore */ }
+    const cur = drag;
+    const d = drop;
+    const rawRow = e.target.closest('[data-drag-group]');
+    // 分组拖到自身 / 自己的子孙行上：不处理（也不当作空白移到顶层）
+    if (cur.kind === 'group' && rawRow && !dropAllowed(rawRow.dataset.dragGroup)) {
+      endDrag();
+      return;
     }
-    // 乐观更新：先按新顺序重绘，后台确认后以返回状态为准
-    const byId = new Map(state.groups.map((g) => [g.id, g]));
-    state.groups = ids.map((id) => byId.get(id)).filter(Boolean);
-    renderSide();
+    clearDropMarks();
+    sideList.classList.remove('is-dragging');
+    drag = null;
+    if (cur.kind === 'item') {
+      await handleItemDrop(cur, d || inferItemDrop(e));
+      return;
+    }
+    // ---- 分组拖拽 ----
+    let target = rawRow;
+    if (!target) {
+      const gw = e.target.closest('.zk-side-group');
+      if (gw) target = groupRowOf(gw);
+    }
+    const targetId = target ? target.dataset.dragGroup : '';
+    if (target && targetId && targetId !== cur.id && groupDescendantIdsOf(state.groups, cur.id).has(targetId)) return;
+    let info = d && d.kind === 'group' ? { id: d.id, mode: d.mode } : null;
+    // 兜底：dragover 未记录时按落点位置与目标推断
+    if (!info && target) {
+      const onRow = rawRow === target;
+      if (!onRow) info = { id: targetId, mode: 'into' };
+      else {
+        const r = target.getBoundingClientRect();
+        const ratio = r.height > 0 ? (e.clientY - r.top) / r.height : 0.5;
+        info = { id: targetId, mode: ratio < 0.28 ? 'before' : ratio > 0.72 ? 'after' : 'into' };
+      }
+    }
+    let payload;
+    if (!target || !info) {
+      payload = { id: cur.id, parentId: null };
+    } else {
+      if (info.mode === 'into') {
+        payload = { id: cur.id, parentId: info.id };
+      } else {
+        const tg = state.groups.find((g) => g.id === info.id);
+        if (!tg) return;
+        payload = { id: cur.id, parentId: tg.parentId || null };
+        if (info.mode === 'before') payload.beforeId = info.id;
+        else payload.afterId = info.id;
+      }
+    }
+    if (payload.parentId) state.collapsedGroups.delete(payload.parentId);
     try {
-      const r = await send({ type: 'ZANGKE_REORDER_GROUPS', orderedIds: ids });
+      const r = await send({ type: 'ZANGKE_MOVE_GROUP', ...payload });
       if (r && r.ok && r.state) applyState(r.state);
+      else if (r && r.error) toast(r.error, 'error');
       else if (r && r.state) applyState(r.state);
-    } catch (err) { console.error('[上上签] reorder failed', err); }
+    } catch (err) { console.error('[上上签] move group failed', err); }
+  });
+
+  // 主列表（卡片 / 列表行）拖拽：同组条目之间可拖动排序；拖到左侧分组行 / 分组区域可移动到该分组
+  listEl.addEventListener('dragstart', (e) => {
+    if (e.target.closest('.zk-mini')) { e.preventDefault(); return; }
+    const node = e.target.closest('.zk-card, .zk-row');
+    if (!node) return;
+    const it = state.items.find((x) => x.id === node.dataset.item);
+    if (!it) return;
+    beginItemDrag(e, it, node);
+  });
+  listEl.addEventListener('dragend', endDrag);
+  listEl.addEventListener('dragenter', (e) => {
+    if (drag && drag.kind === 'item' && e.target.closest && e.target.closest('.zk-card, .zk-row')) e.preventDefault();
+  });
+  listEl.addEventListener('dragover', (e) => {
+    if (!drag || drag.kind !== 'item') return;
+    const target = e.target.closest('.zk-card, .zk-row');
+    if (!target) return;
+    const tid = target.dataset.item;
+    if (!tid || tid === drag.id) { if (drop) clearDropMarks(); return; }
+    const tItem = state.items.find((x) => x.id === tid);
+    if (!tItem || tItem.groupId !== drag.groupId) { if (drop) clearDropMarks(); return; }
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'move'; } catch (err) { /* ignore */ }
+    const r = target.getBoundingClientRect();
+    const isRow = target.classList.contains('zk-row');
+    const after = isRow ? (e.clientY > r.top + r.height / 2) : (e.clientX > r.left + r.width / 2);
+    const mode = after ? 'after' : 'before';
+    if (drop && drop.kind === 'item' && drop.id === tid && drop.mode === mode) return;
+    clearDropMarks();
+    drop = { kind: 'item', id: tid, mode };
+    target.classList.add('is-drop-' + mode);
+  });
+  listEl.addEventListener('drop', async (e) => {
+    if (!drag || drag.kind !== 'item') return;
+    e.preventDefault();
+    const cur = drag;
+    const d = drop || inferItemDrop(e);
+    clearDropMarks();
+    listEl.querySelectorAll('.is-dragging').forEach((n) => n.classList.remove('is-dragging'));
+    sideList.classList.remove('is-dragging');
+    drag = null;
+    await handleItemDrop(cur, d);
   });
 
   sideAddBtn.addEventListener('click', () => openNewGroupModal('view'));
@@ -2872,6 +3274,15 @@
   // -------------------------------------------------------------------------
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || typeof msg.type !== 'string') return;
+    if (msg.type === 'ZANGKE_DATA_CHANGED') {
+      // 0.15.0：管理界面或其它标签页改动了分组 / 收藏，抽屉打开时即时刷新（分组树双向同步）
+      if (state.open) {
+        clearTimeout(state.dataSyncTimer);
+        state.dataSyncTimer = setTimeout(() => { if (state.open) refreshState().catch(() => {}); }, 60);
+      }
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.type === 'ZANGKE_PING') {
       sendResponse({ alive: true, open: state.open });
       return;

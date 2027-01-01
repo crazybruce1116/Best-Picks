@@ -1,6 +1,6 @@
 # Chrome 网上应用店提审材料与合规审计
 
-> 适用版本：**上上签 0.14.5**（`zangke/manifest.json`）· 审计日期：2026-12-31
+> 适用版本：**上上签 0.15.5**（`zangke/manifest.json`）· 审计日期：2026-12-31
 
 本文档包含两部分：**① Manifest V3 与政策合规审计结果**（自查结论与已处理项）；**② 提审表单逐项填写参考**（可直接复制粘贴的英文理由与文案）。提审前按最后一节 checklist 过一遍即可。
 
@@ -50,7 +50,7 @@
 3. **打赏二维码 / 个人支付宝收款算不算付费功能？** 不算。全部功能免费、无任何功能锁定；打赏是纯自愿捐赠，二维码是打包在扩展内的静态图片，点击档位只是展示图片 + 本地记录徽标，支付在支付宝 App 内完成，扩展不处理任何支付信息。
 4. **`incognito: split` 的用途？** 无痕窗口使用独立的扩展进程与内存存储，与普通窗口数据隔离，关闭即清除；不向普通收藏与 NAS 写入任何无痕数据。
 5. **为什么没有隐私政策托管站点？** 隐私政策以 `PRIVACY.md` 形式随仓库公开托管在 GitHub，链接稳定可公开访问（见下节 URL）。
-6. **`version_name` 字段**：仅用于展示友好版本号（`0.14.5`），Chrome 允许。
+6. **`version_name` 字段**：仅用于展示友好版本号（`0.15.5`），Chrome 允许。
 
 ### 4. 已处理 / 需注意的事项
 
@@ -146,7 +146,7 @@
 
 ## 三、提审前 Checklist
 
-- [ ] `zangke/manifest.json` 的 `version` 与 `version_name` 已升到待发布版本（当前 `0.14.5`）
+- [ ] `zangke/manifest.json` 的 `version` 与 `version_name` 已升到待发布版本（当前 `0.15.5`）
 - [ ] 用 `zip -r zangke-0.14.0.zip .`（在 `zangke/` 目录内）重新打包，确认包根目录即 `manifest.json`
 - [ ] `node tests/unit.mjs`、`node tests/e2e.mjs`、`node tests/incognito.mjs` 全部通过
 - [ ] 确认 `content.js` / `options.html` 中的 GitHub 链接为真实仓库地址（`https://github.com/<你的用户名>/shangshangqian`）

@@ -14,7 +14,7 @@
           <img src="icons/icon128.png" alt="上上签" draggable="false">
         </div>
         <div class="brand-text">
-          <div class="brand-name">上上签 <span class="ver">0.14.5</span></div>
+          <div class="brand-name">上上签 <span class="ver">0.15.5</span></div>
           <div class="brand-sub">网页收藏抽屉</div>
         </div>
       </div>
@@ -131,7 +131,7 @@
           <div class="card">
             <div class="card-head"><h2>② 分组与标签</h2></div>
             <ol class="steps">
-              <li><span class="step-n">1</span><div><b>分组：拖动排序，默认身份跟随第一位</b><p>抽屉侧栏的分组列表可直接拖动调整顺序；排在最前的分组即默认分组。「分组」页也可新建、改名、上移 / 下移。</p></div></li>
+              <li><span class="step-n">1</span><div><b>分组：多级层级，拖动排序 / 拖入成下级</b><p>分组支持上下级：把分组拖到另一个分组中间即成为下级，拖到行边缘调整同级顺序；分组行或抽屉侧栏的 ＋ 可对选中的分组直接建立下级分组。排在最前的顶层普通分组即默认分组。</p></div></li>
               <li><span class="step-n">2</span><div><b>标签：自动建议 + 自定义</b><p>每条收藏可带多个标签；「标签」页可创建自定义标签并归入分类（如「影视」），还能给标签配缩略图，抽屉顶部即可一键筛选。</p></div></li>
             </ol>
           </div>
@@ -172,7 +172,7 @@
         <section class="panel" data-panel="groups">
           <div class="page-head">
             <h1>分组</h1>
-            <p>收藏可保存到不同分组；抽屉内每个分组的最上方按标签整理，同一标签的收藏集中在一个分区（例如 bilibili 的网址统一归到 bilibili 标签）。加密属性属于分组：把分组设为「加密分组」后，组内所有页面自动加密；删除分组不会删除收藏，组内条目会移动到默认分组。抽屉左侧的分组列表可拖动排序；默认分组被删除时，最早创建的普通分组会自动成为新的默认分组。</p>
+            <p>收藏可保存到不同分组；抽屉内每个分组的最上方按标签整理，同一标签的收藏集中在一个分区（例如 bilibili 的网址统一归到 bilibili 标签）。加密属性属于分组：把分组设为「加密分组」后，组内所有页面自动加密；删除分组不会删除收藏，组内条目会移动到默认分组。分组支持多级层级：把分组拖到另一个分组中间即成为它的下级，拖到行上 / 下边缘调整同级顺序，拖到列表空白处移回顶层；每个分组行的「＋」按钮可直接建立下级分组。删除分组时它的下级分组会提升到上一级保留。默认分组被删除时，最早创建的普通分组会自动成为新的默认分组。双击分组名称可直接在行内改名；展开分组后的收藏条目可拖动左侧手柄调整组内顺序，横向拖动条目可快速删除（可撤销），双击条目名称可直接改名；在条目上纵向拖动或在列表下方空白处拖动可拉出选择框圈选多条——圈选后横向拖动任一已选条目可批量删除，竖向拖动可整批调整位置，拖到其它分组行上可把整批收藏移动到该分组。</p>
           </div>
           <div class="card">
             <div class="card-head">
@@ -185,7 +185,12 @@
               <button class="btn btn-primary" type="submit">＋ 新建分组</button>
             </form>
             <div id="groupList" class="group-list"></div>
-            <div class="note">点击分组行即可展开该分组的收藏条目，逐条编辑标题 / 描述 / 标签 / 所属分组或删除；加密分组在未解锁时整体隐藏，全局解锁后才显示，展开后可查看与编辑。</div>
+            <div id="itemSelBar" class="item-sel-bar" hidden>
+              <span class="is-count">已选 0 条</span>
+              <button class="btn btn-danger btn-sm" id="itemSelDelete" type="button">删除所选</button>
+              <button class="btn btn-ghost btn-sm" id="itemSelClear" type="button">取消选择</button>
+            </div>
+            <div class="note">点击分组行即可展开该分组的收藏条目，逐条编辑标题 / 描述 / 标签 / 所属分组或删除；分组名称双击即可在行内改名（回车 / 失焦保存，Esc 取消，效果与铅笔按钮一致）。展开后的条目支持手势操作：拖动左侧手柄可调整组内顺序；把条目横向拖动超过一定距离即可删除（删除后可在右下角提示条点「撤销」恢复）；双击条目名称即可在行内改名（回车 / 失焦保存，Esc 取消，双击铅笔按钮仍打开完整编辑弹窗）；在条目上纵向拖动，或在列表下方空白处任意方向拖动，都会拉出选择框圈选多条，再点「删除所选」批量删除。圈选之后直接拖动任一已选条目：横向拖动超过阈值松手即可批量删除（可撤销），竖向拖动可把整批条目一起移动到新位置，拖到其它分组行（分组块）上松手则把整批收藏移动到该分组；加密分组在未解锁时整体隐藏（含其下级分组），全局解锁后才显示。拖动分组可调整同级顺序或拖入另一个分组成为下级；分组行的 ＋ 图标可直接在该分组下新建下级分组，↰ 图标可把下级分组移回顶层。与插件抽屉左侧的分组树实时同步。</div>
           </div>
         </section>
 
@@ -330,45 +335,66 @@
         <section class="panel" data-panel="data">
           <div class="page-head">
             <h1>导入导出</h1>
-            <p>导出为单个 JSON 文件：普通内容为明文，加密内容仅为密文；可用于备份或迁移到另一台设备。</p>
+            <p>先导入、后导出：导入支持 JSON 备份、浏览器收藏夹（书签）与粘贴 / 文件批量导入链接三种方式；导出可生成单个 JSON 备份文件，或写入浏览器收藏夹。</p>
           </div>
-          <div class="card">
-            <div class="card-head"><h2>导出</h2></div>
-            <p class="muted">导出文件包含普通条目的标题、网址、描述、标签、缩略图，加密条目的 AES-GCM 密文，以及主密码校验配置（salt / 迭代次数 / verifier）。请像保管密码一样妥善保管导出文件。</p>
-            <div class="actions"><button id="exportBtn" class="btn btn-primary" type="button">导出全部数据（JSON）</button></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><h2>导入合并</h2></div>
-            <p class="muted">按 id 与规范化网址合并，较新的条目覆盖较旧的条目；不会删除本地已有收藏。加密条目需要与导出设备使用同一主密码；如果本地尚未设置主密码，会采用导入文件中的主密码配置，之后用原密码即可解锁。</p>
-            <div class="actions">
-              <input id="importFile" type="file" accept=".json,application/json" hidden>
-              <button id="importBtn" class="btn btn-ghost" type="button">选择 JSON 文件并合并…</button>
+
+          <!-- 导入：三种方式合并在一张卡片内，粘贴导入在最下面 -->
+          <div class="card" id="importCard">
+            <div class="card-head"><h2>导入</h2><span class="card-sub">从备份文件、浏览器收藏夹或粘贴的链接导入收藏</span></div>
+
+            <div class="sub-block" id="importJsonBlock">
+              <div class="sub-head"><h3>从 JSON 备份导入（合并）</h3><span class="sub-tag">JSON</span></div>
+              <p class="muted">按 id 与规范化网址合并，较新的条目覆盖较旧的条目；不会删除本地已有收藏。加密条目需要与导出设备使用同一主密码；如果本地尚未设置主密码，会采用导入文件中的主密码配置，之后用原密码即可解锁。</p>
+              <div class="actions">
+                <input id="importFile" type="file" accept=".json,application/json" hidden>
+                <button id="importBtn" class="btn btn-ghost" type="button">选择 JSON 文件并合并…</button>
+              </div>
+              <div id="importResult" class="note" hidden></div>
             </div>
-            <div id="importResult" class="note" hidden></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><h2>浏览器收藏夹（书签）双向同步</h2><span id="bmBadge" class="badge">—</span></div>
-            <p class="muted">与浏览器自带的书签管理器互通：<b>导出</b>把收藏写入「其他收藏夹 → 上上签」文件夹（分组变成子文件夹，只保留页面标题与网址，不含缩略图；加密条目不导出）；<b>导入</b>把浏览器书签按文件夹层级还原成分组，导入后后台自动补全页面标题、缩略图与标签。插件还没有收藏时导入会直接填入；已有收藏时可选择替换或合并。</p>
-            <div class="actions">
-              <button id="bmExportMergeBtn" class="btn btn-ghost" type="button">导出到浏览器收藏夹（合并）</button>
-              <button id="bmExportReplaceBtn" class="btn btn-amber" type="button">导出到浏览器收藏夹（替换）</button>
+
+            <div class="sub-block" id="importBookmarkBlock">
+              <div class="sub-head"><h3>从浏览器收藏夹导入</h3><span class="sub-tag">书签</span></div>
+              <p class="muted">与浏览器自带的书签管理器互通：把浏览器书签按文件夹层级还原成分组，导入后后台自动补全页面标题、缩略图与标签。插件还没有收藏时导入会直接填入；已有收藏时可选择替换或合并。</p>
+              <div class="actions">
+                <button id="bmImportBtn" class="btn btn-primary" type="button">从浏览器收藏夹导入…</button>
+              </div>
+              <div id="bmResult" class="note" hidden></div>
             </div>
-            <div class="actions">
-              <button id="bmImportBtn" class="btn btn-primary" type="button">从浏览器收藏夹导入…</button>
+
+            <div class="sub-block" id="importLinksBlock">
+              <div class="sub-head"><h3>批量导入链接（粘贴 / txt / csv / rtf）</h3><span class="sub-tag">粘贴 / 文件</span></div>
+              <p class="muted">直接粘贴一批网址（每行一个，支持「标题,网址」「标题 网址」与一行多个网址），或选择 txt / csv / rtf 文件，然后选择导入到哪个分组：<b>按网站地址自动归类</b>（已知站点用固定名称，如 GitHub、bilibili，其余用主域名）、<b>导入到现有分组</b>（加密分组需先解锁，且不能作为目标）或<b>导入到新建分组</b>（同名普通分组会直接复用）。导入后自动补全标题、缩略图与标签，已收藏过的网址会自动跳过。</p>
+              <textarea id="linkPaste" class="input link-paste" rows="6" spellcheck="false" placeholder="https://github.com/example/repo&#10;AI 教程 https://sspai.com/post/xxx&#10;名称,https://example.com/page"></textarea>
+              <div class="actions">
+                <button id="linkImportBtn" class="btn btn-primary" type="button">导入粘贴的链接</button>
+                <input id="linkFile" type="file" accept=".txt,.csv,.rtf,text/plain,text/csv,text/rtf,application/rtf" hidden>
+                <button id="linkFileBtn" class="btn btn-ghost" type="button">选择 txt / csv / rtf 文件…</button>
+              </div>
+              <div id="linkResult" class="note" hidden></div>
             </div>
-            <div id="bmResult" class="note" hidden></div>
           </div>
-          <div class="card">
-            <div class="card-head"><h2>批量导入链接（粘贴 / txt / csv / rtf）</h2></div>
-            <p class="muted">直接粘贴一批网址（每行一个，支持「标题,网址」「标题 网址」与一行多个网址），或选择 txt / csv / rtf 文件，然后选择导入到哪个分组：<b>按网站地址自动归类</b>（已知站点用固定名称，如 GitHub、bilibili，其余用主域名）、<b>导入到现有分组</b>（加密分组需先解锁，且不能作为目标）或<b>导入到新建分组</b>（同名普通分组会直接复用）。导入后自动补全标题、缩略图与标签，已收藏过的网址会自动跳过。</p>
-            <textarea id="linkPaste" class="input link-paste" rows="6" spellcheck="false" placeholder="https://github.com/example/repo&#10;AI 教程 https://sspai.com/post/xxx&#10;名称,https://example.com/page"></textarea>
-            <div class="actions">
-              <button id="linkImportBtn" class="btn btn-primary" type="button">导入粘贴的链接</button>
-              <input id="linkFile" type="file" accept=".txt,.csv,.rtf,text/plain,text/csv,text/rtf,application/rtf" hidden>
-              <button id="linkFileBtn" class="btn btn-ghost" type="button">选择 txt / csv / rtf 文件…</button>
+
+          <!-- 导出：两种方式合并在一张卡片内 -->
+          <div class="card" id="exportCard">
+            <div class="card-head"><h2>导出</h2><span class="card-sub">备份为 JSON 文件，或写入浏览器收藏夹</span></div>
+
+            <div class="sub-block" id="exportJsonBlock">
+              <div class="sub-head"><h3>导出全部数据（JSON）</h3><span class="sub-tag">备份 / 迁移</span></div>
+              <p class="muted">导出文件包含普通条目的标题、网址、描述、标签、缩略图，加密条目的 AES-GCM 密文，以及主密码校验配置（salt / 迭代次数 / verifier）。请像保管密码一样妥善保管导出文件。</p>
+              <div class="actions"><button id="exportBtn" class="btn btn-primary" type="button">导出全部数据（JSON）</button></div>
             </div>
-            <div id="linkResult" class="note" hidden></div>
+
+            <div class="sub-block" id="exportBookmarkBlock">
+              <div class="sub-head"><h3>导出到浏览器收藏夹（书签）</h3><span id="bmBadge" class="badge">—</span></div>
+              <p class="muted">把收藏写入「其他收藏夹 → 上上签」文件夹：分组变成子文件夹，只保留页面标题与网址，不含缩略图，加密条目不导出。<b>合并</b>会保留书签里已有的「上上签」文件夹内容并追加新条目；<b>替换</b>会先整体删除该文件夹再重新写入。</p>
+              <div class="actions">
+                <button id="bmExportMergeBtn" class="btn btn-ghost" type="button">导出到浏览器收藏夹（合并）</button>
+                <button id="bmExportReplaceBtn" class="btn btn-amber" type="button">导出到浏览器收藏夹（替换）</button>
+              </div>
+              <div id="bmExportResult" class="note" hidden></div>
+            </div>
           </div>
+
           <div class="card" id="remoteFetchCard">
             <div class="card-head"><h2>联网补全（可选）</h2><span id="remoteFetchBadge" class="badge">未开启</span></div>
             <p class="muted">导入书签 / 链接后自动抓取网页标题、描述与封面图，标签缩略图也支持粘贴图片链接。这需要访问所收藏的网站；为避免浏览器跨域拦截报错，<b>默认不开启</b>，点击下方按钮授权后才会联网抓取（可随时关闭）。不开启时导入的书签保留原书签标题与占位缩略图，不影响收藏与加密。</p>
@@ -380,7 +406,7 @@
         <section class="panel" data-panel="about">
           <div class="page-head">
             <h1>关于上上签</h1>
-            <p>上上签 0.14.5 · 一个只在你自己的浏览器与 NAS 之间流转的网页收藏抽屉。</p>
+            <p>上上签 0.15.5 · 一个只在你自己的浏览器与 NAS 之间流转的网页收藏抽屉。</p>
           </div>
           <div class="card">
             <div class="card-head"><h2>设计原则</h2></div>
@@ -415,7 +441,7 @@
           <div class="card">
             <div class="card-head"><h2>版本</h2></div>
             <div class="kv-list">
-              <div class="kv"><span class="kv-k">当前版本</span><span class="kv-v">0.14.5（MIT 开源 · 加密分组未解锁时整体隐藏、解锁后显示 · 锁图标普通分组灰色 / 加密分组红色 · 联网补全改为可选权限，默认不抓取以消除跨域报错）</span></div>
+              <div class="kv"><span class="kv-k">当前版本</span><span class="kv-v">0.15.5（MIT 开源 · 插件抽屉外层也支持拖拽：侧栏 / 主列表收藏可拖动排序或拖到分组移动，分组可拖成其它分组的下级；书签导入导出保留多级分组层级 · 导入导出页重构：导入置顶（JSON / 书签 / 粘贴链接合并一张卡片，粘贴在最下），导出合并一张卡片 · 管理页分组名双击行内改名、圈选条目批量手势与撤销 · 加密分组未解锁时整体隐藏 · 联网补全为可选权限）</span></div>
               <div class="kv"><span class="kv-k">数据格式</span><span class="kv-v">上上签 schema 1</span></div>
             </div>
           </div>
